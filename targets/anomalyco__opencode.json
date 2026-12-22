@@ -8,7 +8,19 @@
     "packages/app/src/runtime/i18n/en.ts",
     "packages/core/src/file-access.ts",
     "packages/gui-plugins/src/browser/i18n/en.ts",
-    "packages/app/src/runtime/platform/platform.tsx"
+    "packages/app/src/runtime/platform/platform.tsx",
+    "packages/session-ui/src/tools/tool-renderer.tsx",
+    "packages/core/src/machine/machines.ts",
+    "packages/gui-plugins/src/browser/pane.ts",
+    "packages/gui-plugins/src/browser/model.ts",
+    "packages/gui-plugins/src/browser/panel.fixture.tsx",
+    "packages/gui-plugins/src/browser/renderer.tsx",
+    "packages/session-ui/src/components/message-part.css",
+    "packages/core/src/tool/plugin/shell.ts",
+    "packages/gui-plugins/src/browser/chromium.ts",
+    "packages/gui-plugins/src/browser/pane-machine.ts",
+    "packages/app/src/session/requests/background.ts",
+    "packages/core/src/tool/plugin/patch.ts"
   ],
   "dirs": [],
   "config_keys": []

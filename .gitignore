@@ -8,7 +8,9 @@ build/
 .env
 data/*
 !data/.gitkeep
-!data/ingest.sqlite3
+backend/data/*.sqlite3*
+.vite/
+judge_defense_handbook.pdf
 .superpowers/
 docs/superpowers/
 review/decisions_sample.md

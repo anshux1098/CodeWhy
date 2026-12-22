@@ -6,7 +6,6 @@ import path from 'path';
 import { App } from './App';
 import { IntelligenceWorkspace } from './components/IntelligenceWorkspace';
 import { DecisionDrawer } from './components/DecisionDrawer';
-import { DecisionCard } from './components/DecisionCard';
 import { DecisionHistoryView } from './components/DecisionHistoryView';
 import type { Repository, DecisionDetail, AskResponse, QuestionContext } from './types';
 
@@ -288,26 +287,6 @@ describe('Phase 1 Grounded Fixture Tests', () => {
   });
 
   describe('6. Null Date Rendering ("date unknown")', () => {
-    it('renders "date unknown" in DecisionCard when effective_at is null', () => {
-      render(
-        <DecisionCard
-          decision={{
-            id: decisionNullDateFixture.id,
-            summary: decisionNullDateFixture.summary,
-            state: decisionNullDateFixture.state,
-            effective_at: decisionNullDateFixture.effective_at,
-            recorded_at: decisionNullDateFixture.recorded_at,
-            ended_at: decisionNullDateFixture.ended_at,
-            source: decisionNullDateFixture.source,
-            supersedes: decisionNullDateFixture.supersedes,
-            superseded_by: decisionNullDateFixture.superseded_by,
-          }}
-        />,
-      );
-
-      expect(screen.getByText(/Effective: date unknown/i)).toBeTruthy();
-    });
-
     it('renders "date unknown" in DecisionDrawer when effective_at is null', async () => {
       global.fetch = vi.fn().mockResolvedValue({
         ok: true,

@@ -213,24 +213,6 @@ export async function fetchDecisionDetail(decisionId: string): Promise<DecisionD
   return await res.json();
 }
 
-export async function fetchRepositoryGraph(
-  repositoryId: string,
-  entityId?: string
-): Promise<GraphResponse | null> {
-  try {
-    const url = `/api/v1/repositories/${encodeURIComponent(repositoryId)}/graph${
-      entityId ? `?entity_id=${encodeURIComponent(entityId)}` : ''
-    }`;
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
 export async function fetchEntitySearch(
   repositoryId: string,
   q: string
@@ -370,41 +352,6 @@ export async function fetchSuggestedPrompts(repositoryId: string, limit = 5): Pr
   } catch {
     return [];
   }
-}
-
-export interface FileAuditResponse {
-  repository_id: string;
-  files_checked: number;
-  risk_level: 'HIGH' | 'MEDIUM' | 'LOW';
-  active_constraints_count: number;
-  superseded_or_reverted_count: number;
-  decisions: Array<{
-    id: string;
-    summary: string;
-    rationale?: string | null;
-    state: string;
-    rule?: string | null;
-    source_url?: string | null;
-    author?: string | null;
-    entity_path?: string | null;
-  }>;
-}
-
-export async function auditRepositoryFiles(
-  repositoryId: string,
-  files: string[],
-): Promise<FileAuditResponse> {
-  const res = await fetch(
-    `/api/v1/repositories/${encodeURIComponent(repositoryId)}/audit`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ files }),
-      signal: AbortSignal.timeout(6000),
-    },
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
 }
 
 export interface DuelClaim {

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "codewhy": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/anshux1098/CodeWhy.git",
+        "codewhy-mcp"
+      ],
+      "env": {
+        "CODEWHY_API_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

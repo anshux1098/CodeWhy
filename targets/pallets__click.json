@@ -1,0 +1,94 @@
+{
+  "repo": "pallets/click",
+  "files": [
+    "src/click/core.py",
+    "src/click/_termui_impl.py",
+    "src/click/termui.py",
+    "src/click/utils.py",
+    "src/click/types.py",
+    "src/click/testing.py",
+    "src/click/shell_completion.py",
+    "src/click/_compat.py"
+  ],
+  "dirs": [
+    "docs"
+  ],
+  "config_keys": [
+    {
+      "file": "src/click/core.py",
+      "name": "F"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "V"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "ParameterSource.PROMPT"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "ParameterSource.COMMANDLINE"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "ParameterSource.ENVIRONMENT"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "ParameterSource.DEFAULT_MAP"
+    },
+    {
+      "file": "src/click/core.py",
+      "name": "ParameterSource.DEFAULT"
+    },
+    {
+      "file": "src/click/_termui_impl.py",
+      "name": "V"
+    },
+    {
+      "file": "src/click/termui.py",
+      "name": "V"
+    },
+    {
+      "file": "src/click/utils.py",
+      "name": "P"
+    },
+    {
+      "file": "src/click/utils.py",
+      "name": "R"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "UNPROCESSED"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "STRING"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "INT"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "FLOAT"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "BOOL"
+    },
+    {
+      "file": "src/click/types.py",
+      "name": "UUID"
+    },
+    {
+      "file": "src/click/_compat.py",
+      "name": "CYGWIN"
+    },
+    {
+      "file": "src/click/_compat.py",
+      "name": "WIN"
+    }
+  ]
+}
