@@ -9,6 +9,7 @@ build/
 data/*
 !data/.gitkeep
 backend/data/*.sqlite3*
+.codewhy/
 .vite/
 judge_defense_handbook.pdf
 .superpowers/

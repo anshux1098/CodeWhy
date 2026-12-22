@@ -27,6 +27,7 @@ embeddings = [
 ]
 
 [project.scripts]
+codewhy = "app.local.cli:main"
 codewhy-mcp = "app.mcp_server:main"
 
 [tool.setuptools.packages.find]
