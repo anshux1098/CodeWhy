@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { AlertTriangle, FlaskConical, RefreshCw, X, ServerOff } from 'lucide-react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { AlertTriangle, FlaskConical, RefreshCw, X, ServerOff, Compass } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { Sidebar, type AppTab } from './components/Sidebar';
 import { Hero } from './components/Hero';
@@ -8,15 +8,43 @@ import { Logo } from './components/Logo';
 import { StrataBackdrop } from './components/StrataBackdrop';
 import { CommandPalette } from './components/CommandPalette';
 import { RepositorySelectorModal } from './components/RepositorySelectorModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useTheme } from './lib/theme';
-import { IntelligenceWorkspace } from './components/IntelligenceWorkspace';
-import { DecisionHistoryView } from './components/DecisionHistoryView';
-import { RepositoryStatusView } from './components/RepositoryStatusView';
-import { GraphExplorerView } from './components/GraphExplorerView';
-import { FileDecisionBriefView } from './components/FileDecisionBriefView';
-import { McpServerView } from './components/McpServerView';
 import type { Repository, QuestionContext, AskResponse } from './types';
 import { fetchRepositories, fetchHealth } from './services/api';
+
+const IntelligenceWorkspace = lazy(() =>
+  import('./components/IntelligenceWorkspace').then((m) => ({ default: m.IntelligenceWorkspace })),
+);
+const DecisionHistoryView = lazy(() =>
+  import('./components/DecisionHistoryView').then((m) => ({ default: m.DecisionHistoryView })),
+);
+const RepositoryStatusView = lazy(() =>
+  import('./components/RepositoryStatusView').then((m) => ({ default: m.RepositoryStatusView })),
+);
+const GraphExplorerView = lazy(() =>
+  import('./components/GraphExplorerView').then((m) => ({ default: m.GraphExplorerView })),
+);
+const FileDecisionBriefView = lazy(() =>
+  import('./components/FileDecisionBriefView').then((m) => ({ default: m.FileDecisionBriefView })),
+);
+const McpServerView = lazy(() =>
+  import('./components/McpServerView').then((m) => ({ default: m.McpServerView })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex flex-1 flex-col gap-4 p-8 max-w-5xl w-full mx-auto" aria-busy="true" aria-label="Loading view">
+      <div className="skeleton-shimmer h-8 w-56 rounded-lg" />
+      <div className="skeleton-shimmer h-24 w-full rounded-xl" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="skeleton-shimmer h-32 rounded-xl" />
+        <div className="skeleton-shimmer h-32 rounded-xl" />
+        <div className="skeleton-shimmer h-32 rounded-xl" />
+      </div>
+    </div>
+  );
+}
 
 const PAGE_CLASS_BY_TAB: Record<AppTab, string> = {
   home: 'cw-landing',
@@ -106,11 +134,16 @@ export function App() {
     });
   }, []);
 
+  const [isNotFound, setIsNotFound] = useState(false);
+
   // Parse repository routes, including file-level brief and MCP server view.
-  const parseUrlRoute = useCallback((): { tab: AppTab; repoId: string | null } => {
+  const parseUrlRoute = useCallback((): { tab: AppTab; repoId: string | null; notFound?: boolean } => {
     const path = window.location.pathname;
-    if (!path.startsWith('/r/')) {
+    if (path === '/' || path === '') {
       return { tab: 'home', repoId: null };
+    }
+    if (!path.startsWith('/r/')) {
+      return { tab: 'home', repoId: null, notFound: true };
     }
     const sub = path.slice(3);
     const segmentMatch = sub.match(/^(.+?)\/(decisions|status|graph|investigate|file|mcp)\/?$/);
@@ -126,12 +159,13 @@ export function App() {
     if (idFromUrl) {
       return { tab: 'workspace', repoId: idFromUrl };
     }
-    return { tab: 'home', repoId: null };
+    return { tab: 'home', repoId: null, notFound: true };
   }, []);
 
   // Update URL history when switching tabs or repo
   const navigateToTab = useCallback(
     (tab: AppTab, repo?: Repository | null, nextQuestion?: string) => {
+      setIsNotFound(false);
       if (tab === 'workspace') {
         if (nextQuestion !== undefined) {
           setWorkspaceQuestion(nextQuestion);
@@ -167,7 +201,7 @@ export function App() {
     (
       repoItems: Repository[],
       dataSource: string | undefined,
-      route: { tab: AppTab; repoId: string | null }
+      route: { tab: AppTab; repoId: string | null; notFound?: boolean }
     ) => {
       if (dataSource) {
         setHealthDataSource(dataSource);
@@ -179,6 +213,7 @@ export function App() {
         return;
       }
 
+      setIsNotFound(Boolean(route.notFound));
       if (route.tab !== 'home' && route.repoId) {
         const foundInLoaded = repoItems.find((r) => r.id === route.repoId);
         setSelectedRepo(foundInLoaded ?? makeStubRepo(route.repoId));
@@ -239,6 +274,7 @@ export function App() {
         }
         setSelectedRepo(nextRepo);
       }
+      setIsNotFound(Boolean(r.notFound));
       if (r.tab !== 'workspace') {
         setWorkspaceQuestion(undefined);
       }
@@ -422,47 +458,94 @@ export function App() {
           className="flex-1 flex flex-col min-w-0"
           style={{ backgroundColor: 'transparent' }}
         >
-          {currentTab === 'home' ? (
-            <Hero
-              repositories={repositories}
-              selectedRepo={selectedRepo}
-              onSelectRepo={handleSelectRepo}
-              onNavigateToWorkspace={(question?: string) => {
-                navigateToTab('workspace', undefined, question);
-              }}
-            />
-          ) : currentTab === 'workspace' ? (
-            <IntelligenceWorkspace
-              selectedRepo={selectedRepo}
-              onQuestionAnswered={handleQuestionAnswered}
-              initialQuestion={workspaceQuestion}
-            />
-          ) : currentTab === 'decisions' ? (
-            <DecisionHistoryView
-              selectedRepo={selectedRepo}
-              questionContext={questionContext}
-              onAskQuestion={() => navigateToTab('workspace')}
-            />
-          ) : currentTab === 'graph' ? (
-            <GraphExplorerView
-              selectedRepo={selectedRepo}
-              questionContext={questionContext}
-              onAskQuestion={() => navigateToTab('workspace')}
-            />
-          ) : currentTab === 'file' ? (
-            <FileDecisionBriefView
-              key={selectedRepo?.id}
-              selectedRepo={selectedRepo}
-            />
-          ) : currentTab === 'mcp' ? (
-            <McpServerView
-              selectedRepo={selectedRepo}
-            />
-          ) : (
-            <RepositoryStatusView
-              selectedRepo={selectedRepo}
-            />
-          )}
+          <ErrorBoundary resetKey={`${currentTab}:${selectedRepo?.id ?? ''}:${isNotFound}`}>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              {isNotFound ? (
+                <div className="flex flex-1 items-center justify-center p-8">
+                  <div
+                    className="w-full max-w-md rounded-2xl border p-8 text-center backdrop-blur-xl"
+                    style={{
+                      backgroundColor: 'var(--surface-glass)',
+                      borderColor: 'var(--border-strong)',
+                    }}
+                  >
+                    <div
+                      className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-xl border"
+                      style={{
+                        backgroundColor: 'var(--primary-soft)',
+                        borderColor: 'var(--primary-border)',
+                        color: 'var(--primary)',
+                      }}
+                    >
+                      <Compass className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <p
+                      className="font-mono text-[10px] uppercase tracking-[0.18em]"
+                      style={{ color: 'var(--text-subtle)' }}
+                    >
+                      404 · Route Not Found
+                    </p>
+                    <h1
+                      className="mt-2 text-2xl font-bold tracking-tight"
+                      style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}
+                    >
+                      This stratum doesn’t exist.
+                    </h1>
+                    <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      No view is registered at <code className="font-mono">{window.location.pathname}</code>.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('home')}
+                      className="dev-btn-primary mt-6 inline-flex items-center justify-center px-5 py-2.5 text-xs font-semibold cursor-pointer"
+                    >
+                      Back to Overview
+                    </button>
+                  </div>
+                </div>
+              ) : currentTab === 'home' ? (
+                <Hero
+                  repositories={repositories}
+                  selectedRepo={selectedRepo}
+                  onSelectRepo={handleSelectRepo}
+                  onNavigateToWorkspace={(question?: string) => {
+                    navigateToTab('workspace', undefined, question);
+                  }}
+                />
+              ) : currentTab === 'workspace' ? (
+                <IntelligenceWorkspace
+                  selectedRepo={selectedRepo}
+                  onQuestionAnswered={handleQuestionAnswered}
+                  initialQuestion={workspaceQuestion}
+                />
+              ) : currentTab === 'decisions' ? (
+                <DecisionHistoryView
+                  selectedRepo={selectedRepo}
+                  questionContext={questionContext}
+                  onAskQuestion={() => navigateToTab('workspace')}
+                />
+              ) : currentTab === 'graph' ? (
+                <GraphExplorerView
+                  selectedRepo={selectedRepo}
+                  questionContext={questionContext}
+                  onAskQuestion={() => navigateToTab('workspace')}
+                />
+              ) : currentTab === 'file' ? (
+                <FileDecisionBriefView
+                  key={selectedRepo?.id}
+                  selectedRepo={selectedRepo}
+                />
+              ) : currentTab === 'mcp' ? (
+                <McpServerView
+                  selectedRepo={selectedRepo}
+                />
+              ) : (
+                <RepositoryStatusView
+                  selectedRepo={selectedRepo}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
