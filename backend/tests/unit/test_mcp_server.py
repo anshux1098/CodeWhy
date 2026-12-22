@@ -209,24 +209,43 @@ def test_stdio_main_isolates_stdout_and_handles_parse_error(monkeypatch) -> None
 
 
 def test_browser_authorize_flow_and_credentials_store(monkeypatch, tmp_path) -> None:
+    import re
     monkeypatch.setenv("CODEWHY_MCP_REQUIRE_AUTH", "true")
     monkeypatch.setenv("CODEWHY_MCP_SECRET", "unit-test-signing-secret")
     cfg = Settings(_env_file=None, data_source="fixture", offline=True)
     tc = TestClient(create_app(config=cfg))
 
+    # Disabled by default when require_auth=true unless explicitly opted in
+    monkeypatch.delenv("CODEWHY_MCP_ALLOW_BROWSER_AUTH", raising=False)
+    blocked = tc.get("/mcp/authorize", params={"redirect_uri": "http://127.0.0.1:54321/callback", "state": "s1"})
+    assert blocked.status_code == 403
+
+    monkeypatch.setenv("CODEWHY_MCP_ALLOW_BROWSER_AUTH", "true")
+
     # Reject non-localhost redirect_uri (open-redirect protection)
     bad = tc.get("/mcp/authorize", params={"redirect_uri": "https://evil.example/callback", "state": "s1"})
     assert bad.status_code == 400
 
-    # Render consent page for valid localhost callback
+    # Render consent page for valid localhost callback (sets CSRF cookie)
     good = tc.get("/mcp/authorize", params={"redirect_uri": "http://127.0.0.1:54321/callback", "state": "s1"})
     assert good.status_code == 200
     assert "Authorize CodeWhy MCP" in good.text
+    csrf_match = re.search(r'name="csrf"\s+value="([^"]+)"', good.text)
+    assert csrf_match is not None
+    csrf = csrf_match.group(1)
 
-    # Submit consent form -> 303 redirect with signed token
-    submit = tc.post(
+    # Reject POST missing CSRF token
+    no_csrf = tc.post(
         "/mcp/authorize",
         data={"redirect_uri": "http://127.0.0.1:54321/callback", "state": "s1"},
+        follow_redirects=False,
+    )
+    assert no_csrf.status_code == 403
+
+    # Submit consent form with CSRF -> 303 redirect with signed token
+    submit = tc.post(
+        "/mcp/authorize",
+        data={"redirect_uri": "http://127.0.0.1:54321/callback", "state": "s1", "csrf": csrf},
         follow_redirects=False,
     )
     assert submit.status_code == 303

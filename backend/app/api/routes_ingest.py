@@ -6,11 +6,13 @@ import logging
 import re
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -22,10 +24,23 @@ logger = logging.getLogger("codewhy.ingest_api")
 
 router = APIRouter(tags=["ingest"])
 
-# Single shared store for the lifetime of the process
-_JOB_STORE = IngestJobStore(Path("data/ingest_jobs.sqlite3"))
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+# Single shared store for the lifetime of the process (anchored at repo root)
+_JOB_STORE = IngestJobStore(_REPO_ROOT / "data" / "ingest_jobs.sqlite3")
+_ACTIVE_JOBS_LOCK = threading.Lock()
+_ACTIVE_REPOS: set[str] = set()
+_MAX_CONCURRENT_INGESTS = 2
+_SUBPROCESS_TIMEOUT_S = 600
+_SSE_MAX_SECONDS = 900
 
 _REPO_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$")
+
+
+def _is_safe_repo_slug(slug: str) -> bool:
+    if not _REPO_RE.match(slug):
+        return False
+    owner, name = slug.split("/", 1)
+    return owner not in {".", ".."} and name not in {".", ".."}
 
 
 # ---------------------------------------------------------------------------
@@ -81,10 +96,9 @@ def _run_ingest_background(
             progress_pct=10,
         )
 
-        # Resolve paths relative to the process CWD (the project root when
-        # launched via `uvicorn --app-dir backend`)
-        clone_root = Path("data/clones")
-        targets_dir = Path("targets")
+        # Resolve paths relative to repo root regardless of launch CWD
+        clone_root = _REPO_ROOT / "data" / "clones"
+        targets_dir = _REPO_ROOT / "targets"
         targets_dir.mkdir(parents=True, exist_ok=True)
 
         # Import ingest helpers (available inside the backend package)
@@ -128,7 +142,9 @@ def _run_ingest_background(
             )
 
         # ── Phase 3 & 4: fetch PRs & commits ────────────────────────────
-        cache_path = Path("data/ingest.sqlite3")
+        cache_path = Path(_settings.sqlite_cache_path) if _settings.sqlite_cache_path else (_REPO_ROOT / "data" / "ingest.sqlite3")
+        if not cache_path.is_absolute():
+            cache_path = _REPO_ROOT / cache_path
         cache_path.parent.mkdir(parents=True, exist_ok=True)
 
         def _on_progress(_stage: str, current: int, total: int, message: str) -> None:
@@ -153,7 +169,7 @@ def _run_ingest_background(
 
         extract_cmd = [
             sys.executable,
-            "scripts/extract.py",
+            str(_REPO_ROOT / "scripts" / "extract.py"),
             "--repo",
             repo,
             "--cache",
@@ -164,34 +180,30 @@ def _run_ingest_background(
             "15",
         ]
         logger.info("Running decision extraction: %s", " ".join(extract_cmd))
-        subprocess.run(extract_cmd, check=True)
+        subprocess.run(extract_cmd, cwd=str(_REPO_ROOT), check=True, timeout=_SUBPROCESS_TIMEOUT_S, capture_output=True, text=True)
 
-        # ── Phase 6: rebuild Neo4j knowledge graph ─────────────────────
-        job_store.update_job(job_id, status="indexing", phase="Populating Neo4j knowledge graph...", progress_pct=90)
+        # ── Phase 6: rebuild knowledge graph (in-process if InMemory, else Neo4j script) ──
+        job_store.update_job(job_id, status="indexing", phase="Populating knowledge graph...", progress_pct=90)
 
-        rebuild_cmd = [
-            sys.executable,
-            "scripts/rebuild_graph.py",
-            "--repo",
-            repo,
-            "--cache",
-            str(cache_path),
-        ]
-        logger.info("Rebuilding Neo4j graph: %s", " ".join(rebuild_cmd))
-        subprocess.run(rebuild_cmd, check=True)
+        from app.api.deps import get_source
+        from app.stores.graph_store import InMemoryGraphStore
 
-        # Also hydrate the running process's InMemoryGraphStore when Neo4j is in fallback mode
-        try:
-            from app.api.deps import get_source
-            from app.stores.graph_store import InMemoryGraphStore
+        live_source = get_source(_settings)
+        live_store = getattr(live_source, "store", None)
+        if isinstance(live_store, InMemoryGraphStore):
             from scripts.rebuild_graph import rebuild_graph as _rebuild_in_process
-
-            live_source = get_source(_settings)
-            live_store = getattr(live_source, "store", None)
-            if isinstance(live_store, InMemoryGraphStore):
-                _rebuild_in_process(repo, cache_path, live_store, cfg=_settings)
-        except Exception as sync_exc:  # noqa: BLE001
-            logger.warning("In-process graph sync skipped for %s: %s", repo, sync_exc)
+            _rebuild_in_process(repo, cache_path, live_store, cfg=_settings)
+        else:
+            rebuild_cmd = [
+                sys.executable,
+                str(_REPO_ROOT / "scripts" / "rebuild_graph.py"),
+                "--repo",
+                repo,
+                "--cache",
+                str(cache_path),
+            ]
+            logger.info("Rebuilding Neo4j graph: %s", " ".join(rebuild_cmd))
+            subprocess.run(rebuild_cmd, cwd=str(_REPO_ROOT), check=True, timeout=_SUBPROCESS_TIMEOUT_S, capture_output=True, text=True)
 
         # ── Phase 7: done ───────────────────────────────────────────────
         result_repo_id = repo.replace("/", "-")
@@ -214,6 +226,9 @@ def _run_ingest_background(
             finished_at=finished_at_now(),
             error=str(exc),
         )
+    finally:
+        with _ACTIVE_JOBS_LOCK:
+            _ACTIVE_REPOS.discard(repo)
 
 
 # ---------------------------------------------------------------------------
@@ -237,12 +252,23 @@ def start_ingest(
             status_code=422,
             detail="repo must be a GitHub URL or owner/name (e.g. pallets/flask)",
         ) from exc
-    if not _REPO_RE.match(normalized_repo):
+    if not _is_safe_repo_slug(normalized_repo):
         raise HTTPException(
             status_code=422,
-            detail="repo must match ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ (e.g. owner/name)",
+            detail="repo must match owner/name without path traversal segments (e.g. pallets/flask)",
         )
-    job_id = _JOB_STORE.create_job(normalized_repo)
+    with _ACTIVE_JOBS_LOCK:
+        if normalized_repo in _ACTIVE_REPOS:
+            raise HTTPException(status_code=409, detail=f"Ingestion already running for {normalized_repo}")
+        if len(_ACTIVE_REPOS) >= _MAX_CONCURRENT_INGESTS:
+            raise HTTPException(status_code=429, detail="Maximum concurrent ingest jobs reached; try again shortly")
+        _ACTIVE_REPOS.add(normalized_repo)
+    try:
+        job_id = _JOB_STORE.create_job(normalized_repo)
+    except Exception:
+        with _ACTIVE_JOBS_LOCK:
+            _ACTIVE_REPOS.discard(normalized_repo)
+        raise
     background_tasks.add_task(
         _run_ingest_background,
         job_id,
@@ -289,14 +315,17 @@ def get_ingest_job(job_id: str) -> IngestJobResponse:
     "/repositories/ingest/{job_id}/stream",
     summary="Stream live SSE progress updates for an ingest job",
 )
-async def stream_ingest_job(job_id: str) -> StreamingResponse:
+async def stream_ingest_job(job_id: str, request: Request) -> StreamingResponse:
     initial = _JOB_STORE.get_job(job_id)
     if initial is None:
         raise HTTPException(status_code=404, detail=f"Ingest job {job_id!r} not found")
 
     async def _event_generator():
         last_payload = ""
-        while True:
+        deadline = time.monotonic() + _SSE_MAX_SECONDS
+        while time.monotonic() < deadline:
+            if await request.is_disconnected():
+                break
             job = _JOB_STORE.get_job(job_id)
             if job is None:
                 break

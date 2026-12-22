@@ -116,6 +116,9 @@ def test_preflight_and_discussions_queries():
 
 
 def test_ingest_endpoint_normalizes_url_and_mode():
+    from app.api import routes_ingest
+
+    routes_ingest._ACTIVE_REPOS.clear()
     cfg = Settings(data_source="fixture", offline=True)
     client = TestClient(create_app(config=cfg))
     with patch("app.api.routes_ingest._run_ingest_background") as bg:
@@ -128,3 +131,4 @@ def test_ingest_endpoint_normalizes_url_and_mode():
         assert body["repo"] == "pallets/flask"
         assert body["mode"] == "quick"
         bg.assert_called_once()
+    routes_ingest._ACTIVE_REPOS.clear()

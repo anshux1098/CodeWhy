@@ -177,17 +177,24 @@ def run_hallucination_duel(
 
 
 def _git_blame_lines(clone_dir: Path, rel_path: str, max_lines: int = 120) -> list[dict[str, Any]]:
-    target = clone_dir / rel_path
-    if not target.is_file():
+    try:
+        root = clone_dir.resolve()
+        candidate = (root / rel_path).resolve()
+        if not candidate.is_relative_to(root):
+            return []
+        safe_rel = candidate.relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return []
+    if not candidate.is_file():
         return []
     try:
-        raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()[:max_lines]
+        raw_lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()[:max_lines]
     except OSError:
         return []
     if not raw_lines:
         return []
 
-    cmd = ["git", "blame", "--line-porcelain", f"-L1,{len(raw_lines)}", "--", rel_path]
+    cmd = ["git", "blame", "--line-porcelain", f"-L1,{len(raw_lines)}", "--", safe_rel]
     proc = subprocess.run(cmd, cwd=str(clone_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
     if proc.returncode != 0:
         return [

@@ -150,12 +150,20 @@ class LLMEmptyReplyError(LLMProviderError):
 
 @dataclass
 class TokenBudget:
-    """Tracks token consumption for an execution run and enforces MAX_LLM_TOKENS_PER_RUN."""
+    """Tracks token consumption within a rolling window and enforces MAX_LLM_TOKENS_PER_RUN."""
 
     max_tokens: int = field(default_factory=lambda: settings.max_llm_tokens_per_run)
+    window_seconds: float = 86400.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    _window_start: float = field(default_factory=time.monotonic, init=False, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def _maybe_reset_window(self) -> None:
+        if self.window_seconds > 0 and (time.monotonic() - self._window_start) >= self.window_seconds:
+            self.prompt_tokens = 0
+            self.completion_tokens = 0
+            self._window_start = time.monotonic()
 
     @property
     def total_tokens(self) -> int:
@@ -172,12 +180,14 @@ class TokenBudget:
     def can_afford(self, estimated_tokens: int = 0) -> bool:
         """Returns True if the budget has room for estimated_tokens."""
         with self._lock:
+            self._maybe_reset_window()
             return (self.total_tokens + estimated_tokens) <= self.max_tokens
 
     def consume(self, prompt_tokens: int, completion_tokens: int) -> None:
         """Records token usage and raises TokenBudgetExhaustedError if the limit is exceeded."""
         requested = prompt_tokens + completion_tokens
         with self._lock:
+            self._maybe_reset_window()
             if self.total_tokens + requested > self.max_tokens:
                 # Still record what we tried to consume for auditability
                 self.prompt_tokens += prompt_tokens
@@ -273,7 +283,7 @@ def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
         value = float(raw.strip())
     except ValueError:
         return None
-    return value if value >= 0 else None
+    return min(value, 60.0) if value >= 0 else None
 
 
 # ---------------------------------------------------------------------------
@@ -475,15 +485,17 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         #: Set to False after a 400 so the strict form is not tried again.
         self._strict_response_format_available = response_json_schema is not None
 
-    def _response_format_payload(self) -> dict[str, Any]:
-        if self._strict_response_format_available and self.response_json_schema:
+    def _response_format_payload(self, schema_override: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        schema = schema_override if schema_override is not None else self.response_json_schema
+        strict_ok = True if schema_override is not None else self._strict_response_format_available
+        if strict_ok and schema:
             name = re.sub(r"[^A-Za-z0-9_-]", "_", self.model)[:64] or "extraction"
             return {
                 "type": RESPONSE_FORMAT_JSON_SCHEMA,
                 "json_schema": {
                     "name": name,
                     "strict": True,
-                    "schema": self.response_json_schema,
+                    "schema": schema,
                 },
             }
         return {"type": RESPONSE_FORMAT_JSON_OBJECT}
@@ -591,24 +603,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        # A per-call schema takes precedence over one fixed at construction.
-        previous_schema = self.response_json_schema
-        if response_json_schema is not None:
-            self.response_json_schema = response_json_schema
-            self._strict_response_format_available = True
-        try:
-            payload = {
-                "model": self.model,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "response_format": self._response_format_payload(),
-            }
-        finally:
-            if response_json_schema is not None:
-                # Keep whether the endpoint accepted it, but not the schema itself:
-                # the next call may ask for a different one.
-                self.response_json_schema = previous_schema
+        # Pass per-call schema without mutating shared instance state across threads.
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "response_format": self._response_format_payload(response_json_schema),
+        }
         payload.update(self.reasoning_payload())
         # Read the mode out of the payload that was actually sent. Reading it back
         # from the attributes would report whatever survived the restore above, which

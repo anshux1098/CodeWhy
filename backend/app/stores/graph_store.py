@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from abc import ABC, abstractmethod
 from typing import Any, Optional, Sequence
 
@@ -299,6 +300,7 @@ class InMemoryGraphStore(BaseGraphStore):
     is_real: bool = False
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self.nodes: dict[str, dict[str, Any]] = {}
         self.labels: dict[str, set[str]] = {}  # id -> set of labels
         # (from_id, rel_type, to_id) -> properties dict
@@ -307,62 +309,70 @@ class InMemoryGraphStore(BaseGraphStore):
         self.source_texts: dict[str, str] = {}
 
     def source_text_for(self, source_id: str) -> str:
-        if source_id in self.source_texts:
-            return self.source_texts[source_id]
-        # A build writes the corpus onto the source node rather than into the dict, so
-        # fall back to the node's `text` before giving up.
-        node = self.nodes.get(source_id)
-        if node and node.get("text"):
-            return str(node["text"])
-        return ""
+        with self._lock:
+            if source_id in self.source_texts:
+                return self.source_texts[source_id]
+            # A build writes the corpus onto the source node rather than into the dict, so
+            # fall back to the node's `text` before giving up.
+            node = self.nodes.get(source_id)
+            if node and node.get("text"):
+                return str(node["text"])
+            return ""
 
     def node_count(self) -> int:
-        return len(self.nodes)
+        with self._lock:
+            return len(self.nodes)
 
     def relationship_count(self) -> int:
-        return len(self.edges)
+        with self._lock:
+            return len(self.edges)
 
     def label_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for labels in self.labels.values():
-            for label in labels:
-                counts[label] = counts.get(label, 0) + 1
-        return dict(sorted(counts.items()))
+        with self._lock:
+            counts: dict[str, int] = {}
+            for labels in self.labels.values():
+                for label in labels:
+                    counts[label] = counts.get(label, 0) + 1
+            return dict(sorted(counts.items()))
 
     def relationship_type_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for (_from_id, rel_type, _to_id) in self.edges:
-            counts[rel_type] = counts.get(rel_type, 0) + 1
-        return dict(sorted(counts.items()))
+        with self._lock:
+            counts: dict[str, int] = {}
+            for (_from_id, rel_type, _to_id) in self.edges:
+                counts[rel_type] = counts.get(rel_type, 0) + 1
+            return dict(sorted(counts.items()))
 
     def count_nodes(self, repo: str, label: str) -> int:
-        return sum(
-            1
-            for node_id, labels in self.labels.items()
-            if label in labels and self.nodes.get(node_id, {}).get("repo") == repo
-        )
+        with self._lock:
+            return sum(
+                1
+                for node_id, labels in self.labels.items()
+                if label in labels and self.nodes.get(node_id, {}).get("repo") == repo
+            )
 
     def list_repositories(self) -> list[dict[str, Any]]:
-        nodes = [
-            dict(self.nodes[node_id])
-            for node_id, labels in self.labels.items()
-            if "Repository" in labels
-        ]
-        return sorted(nodes, key=lambda node: str(node.get("id", "")))
+        with self._lock:
+            nodes = [
+                dict(self.nodes[node_id])
+                for node_id, labels in self.labels.items()
+                if "Repository" in labels
+            ]
+            return sorted(nodes, key=lambda node: str(node.get("id", "")))
 
     def delete_repository(self, repo_ids: Sequence[str]) -> None:
         wanted = set(repo_ids)
-        stale = {
-            node_id
-            for node_id, properties in self.nodes.items()
-            if properties.get("repo") in wanted
-        }
-        for node_id in stale:
-            self.nodes.pop(node_id, None)
-            self.labels.pop(node_id, None)
-            self.source_texts.pop(node_id, None)
-        for edge in [edge for edge in self.edges if edge[0] in stale or edge[2] in stale]:
-            self.edges.pop(edge, None)
+        with self._lock:
+            stale = {
+                node_id
+                for node_id, properties in self.nodes.items()
+                if properties.get("repo") in wanted
+            }
+            for node_id in stale:
+                self.nodes.pop(node_id, None)
+                self.labels.pop(node_id, None)
+                self.source_texts.pop(node_id, None)
+            for edge in [edge for edge in self.edges if edge[0] in stale or edge[2] in stale]:
+                self.edges.pop(edge, None)
 
     def init_schema(self) -> None:
         # In-memory stores have implicit constraints
@@ -374,11 +384,12 @@ class InMemoryGraphStore(BaseGraphStore):
         if not node_id:
             raise ValueError(f"Node must have an 'id' or 'login' property: {properties}")
         node_id = str(node_id)
-        if node_id not in self.nodes:
-            self.nodes[node_id] = {}
-            self.labels[node_id] = set()
-        self.nodes[node_id].update(properties)
-        self.labels[node_id].add(label)
+        with self._lock:
+            if node_id not in self.nodes:
+                self.nodes[node_id] = {}
+                self.labels[node_id] = set()
+            self.nodes[node_id].update(properties)
+            self.labels[node_id].add(label)
 
     def merge_relationship(
         self,
@@ -391,13 +402,16 @@ class InMemoryGraphStore(BaseGraphStore):
         if not isinstance(from_id, str) or not isinstance(to_id, str):
             raise TypeError("relationship endpoints must be strings, not mappings")
         key = (from_id, rel_type, to_id)
-        if key not in self.edges:
-            self.edges[key] = {}
-        if properties:
-            self.edges[key].update(properties)
+        with self._lock:
+            if key not in self.edges:
+                self.edges[key] = {}
+            if properties:
+                self.edges[key].update(properties)
 
     def get_node(self, node_id: str) -> Optional[dict[str, Any]]:
-        return self.nodes.get(node_id)
+        with self._lock:
+            node = self.nodes.get(node_id)
+            return dict(node) if node is not None else None
 
     def get_entity(self, repo: str, identifier: str) -> Optional[dict[str, Any]]:
         clean_ident = identifier.strip().lower()
@@ -561,15 +575,21 @@ class InMemoryGraphStore(BaseGraphStore):
         return {"nodes": selected_nodes, "relationships": selected_edges, "truncated": truncated}
 
     def get_links_for_repo(self, repo: str) -> list[dict[str, Any]]:
-        res: list[dict[str, Any]] = []
-        for (from_id, rel_type, to_id), props in self.edges.items():
-            res.append({
-                "source_id": from_id,
-                "rel_type": rel_type,
-                "target_id": to_id,
-                **props,
-            })
-        return res
+        with self._lock:
+            res: list[dict[str, Any]] = []
+            for (from_id, rel_type, to_id), props in self.edges.items():
+                if repo:
+                    from_repo = (self.nodes.get(from_id) or {}).get("repo")
+                    to_repo = (self.nodes.get(to_id) or {}).get("repo")
+                    if from_repo != repo and to_repo != repo:
+                        continue
+                res.append({
+                    "source_id": from_id,
+                    "rel_type": rel_type,
+                    "target_id": to_id,
+                    **props,
+                })
+            return res
 
     def get_people_for_entity(self, repo: str, entity_id: str) -> list[dict[str, Any]]:
         dec_ids = {

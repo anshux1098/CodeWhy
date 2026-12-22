@@ -128,17 +128,22 @@ def create_app(config: Optional[Settings] = None) -> FastAPI:
         version=APP_VERSION,
         description=(
             "Answers why code is the way it is, from reconstructed engineering history. "
-            "Phase 0 serves synthetic fixtures only; every response is flagged `fixture: true`.\n\n"
+            "Responses are grounded in verbatim verified quotes or refused honestly.\n\n"
             + CONTRACT_NOTES
         ),
         lifespan=_lifespan,
     )
     if config is not None:
         application.dependency_overrides[get_settings] = lambda: config
+    extra_origins = [
+        o.strip()
+        for o in os.environ.get("CODEWHY_ALLOWED_ORIGINS", "").split(",")
+        if o.strip()
+    ]
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=FRONTEND_ORIGINS,
-        allow_origin_regex=r"^(http://(localhost|127\.0\.0\.1)(:\d+)?|https://.*\.onrender\.com|https://.*\.vercel\.app)$",
+        allow_origins=[*FRONTEND_ORIGINS, *extra_origins],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -146,9 +151,11 @@ def create_app(config: Optional[Settings] = None) -> FastAPI:
 
     @application.middleware("http")
     async def _security_headers(request: Request, call_next):
+        import re as _re
         import uuid as _uuid
 
-        req_id = request.headers.get("x-request-id") or _uuid.uuid4().hex
+        raw_req_id = request.headers.get("x-request-id", "").strip()
+        req_id = raw_req_id if _re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw_req_id) else _uuid.uuid4().hex
         response = await call_next(request)
         response.headers.setdefault("X-Request-Id", req_id)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -157,12 +164,16 @@ def create_app(config: Optional[Settings] = None) -> FastAPI:
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
+    from fastapi import Depends as _Depends
+    from app.api.routes_mcp import verify_api_bearer_if_required as _verify_bearer
+
+    _api_auth_deps = [_Depends(_verify_bearer)]
     application.include_router(routes_health.router, prefix=API_PREFIX)
-    application.include_router(routes_repositories.router, prefix=API_PREFIX)
-    application.include_router(routes_decisions.router, prefix=API_PREFIX)
-    application.include_router(routes_ingest.router, prefix=API_PREFIX)
-    application.include_router(routes_extract.router, prefix=API_PREFIX)
-    application.include_router(routes_addons.router, prefix=API_PREFIX)
+    application.include_router(routes_repositories.router, prefix=API_PREFIX, dependencies=_api_auth_deps)
+    application.include_router(routes_decisions.router, prefix=API_PREFIX, dependencies=_api_auth_deps)
+    application.include_router(routes_ingest.router, prefix=API_PREFIX, dependencies=_api_auth_deps)
+    application.include_router(routes_extract.router, prefix=API_PREFIX, dependencies=_api_auth_deps)
+    application.include_router(routes_addons.router, prefix=API_PREFIX, dependencies=_api_auth_deps)
     application.include_router(routes_mcp.router)
 
     @application.exception_handler(NotFoundError)
