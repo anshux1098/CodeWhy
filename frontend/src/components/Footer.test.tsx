@@ -12,8 +12,8 @@ describe('Footer visual refinement', () => {
       screen.getByText(/Git decision archeology engine reconstructing historical rationale/i),
     ).toBeTruthy();
     const footer = container.querySelector('footer');
-    expect(footer?.className).toContain('bg-[#242038]');
-    expect(footer?.className).toContain('border-[#CAC4CE]/20');
+    expect(footer?.getAttribute('style')).toContain('var(--surface-header)');
+    expect(footer?.getAttribute('style')).toContain('var(--border)');
   });
 
   it('renders all three capability badges with correct labels', () => {
@@ -29,11 +29,12 @@ describe('Footer visual refinement', () => {
     expect(screen.getByText('Grounded in Character-Verified Artifacts')).toBeTruthy();
   });
 
-  it('contains no legacy red badge classes or primary accent tokens', () => {
+  it('uses dual-theme tokens with no legacy purple or red badge classes', () => {
     const { container } = render(<Footer />);
     const html = container.innerHTML;
     expect(html).not.toContain('badge-violet');
     expect(html).not.toContain('text-violet-500');
-    expect(html).not.toContain('var(--primary)');
+    expect(html).not.toContain('#242038');
+    expect(html).not.toContain('#9067C6');
   });
 });

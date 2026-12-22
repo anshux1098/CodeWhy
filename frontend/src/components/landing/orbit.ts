@@ -13,22 +13,27 @@ export interface OrbitShape {
 
 /**
  * The wide shape reproduces the original backdrop arc: a wide, low ellipse
- * that clears the hero copy and settles into the wave band.
+ * that clears the hero copy and settles into the aurora wave band.
  */
 export const ORBIT_SHAPES: Record<OrbitLayout, OrbitShape> = {
-  wide: { cx: 50.5, cy: 49, rx: 46, ry: 42 },
-  tablet: { cx: 50, cy: 49, rx: 44, ry: 40 },
-  mobile: { cx: 50, cy: 44, rx: 44, ry: 36 },
+  wide: { cx: 50, cy: 50, rx: 42, ry: 38 },
+  tablet: { cx: 50, cy: 50, rx: 41, ry: 38 },
+  mobile: { cx: 50, cy: 48, rx: 40, ry: 34 },
 };
 
 /** One full, slow revolution. */
 export const ORBIT_PERIOD_MS = 240_000;
 
-/** Dim, non-interactive points that give the arc some company. */
+/** Delicate, non-interactive guide dust arranged along the orbital ellipse. */
 export const ORBIT_DUST: readonly { angle: number; size: number; opacity: number }[] = [
-  { angle: 270, size: 2.2, opacity: 0.7 },
-  { angle: 210, size: 1.6, opacity: 0.4 },
-  { angle: 330, size: 1.6, opacity: 0.4 },
+  { angle: 270, size: 2.2, opacity: 0.75 },
+  { angle: 210, size: 1.6, opacity: 0.45 },
+  { angle: 330, size: 1.6, opacity: 0.45 },
+  { angle: 165, size: 1.2, opacity: 0.28 },
+  { angle: 15, size: 1.2, opacity: 0.28 },
+  { angle: 120, size: 1.4, opacity: 0.35 },
+  { angle: 60, size: 1.4, opacity: 0.35 },
+  { angle: 90, size: 1.8, opacity: 0.5 },
 ];
 
 export interface OrbitPoint {

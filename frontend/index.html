@@ -1,14 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="obsidian">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#07080B" />
+    <meta name="color-scheme" content="dark light" />
     <title>CodeWhy — Code Archeology & Decision Provenance Engine</title>
-    <meta name="description" content="Reconstruct historical software decisions from commits, PRs, and architectural records. Find the reasoning, not just the code." />
+    <meta name="description" content="Excavate the historical decisions behind every line of code. Verify verbatim quotes from commits, PRs, and architectural records." />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+      try {
+        var t = localStorage.getItem('codewhy_theme');
+        if (t !== 'paper' && t !== 'obsidian') t = 'obsidian';
+        document.documentElement.setAttribute('data-theme', t);
+        document.documentElement.style.colorScheme = t === 'paper' ? 'light' : 'dark';
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', t === 'paper' ? '#F4EFE6' : '#07080B');
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

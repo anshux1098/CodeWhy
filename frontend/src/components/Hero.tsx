@@ -1,22 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, ExternalLink, GitBranch, X } from 'lucide-react';
-import type { Repository } from '../types';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Command,
+  ExternalLink,
+  FileCode,
+  GitBranch,
+  GitCommit,
+  GitPullRequest,
+  RotateCcw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type { DecisionDetail, DecisionListItem, Repository } from '../types';
 import { branchFromScope } from '../lib/repoBranch';
-import {
-  WAVE_FIELD,
-  buildWavePath,
-  deformWave,
-  type WaveInfluence,
-} from './landing/waves';
-import {
-  ORBIT_DUST,
-  ORBIT_SHAPES,
-  arcSegmentPath,
-  orbitMotionPath,
-  orbitPoint,
-  starAngle,
-  type OrbitLayout,
-} from './landing/orbit';
+import { fetchDecisionDetail, fetchRepositoryDecisions } from '../services/api';
+import { ArcheologyWorkflow } from './ArcheologyWorkflow';
+import { PillarsSection } from './PillarsSection';
 
 interface HeroProps {
   onNavigateToWorkspace?: (initialQuestion?: string) => void;
@@ -25,9 +26,8 @@ interface HeroProps {
   onSelectRepo?: (repo: Repository) => void;
 }
 
-const STAR_RADIUS = 180;
-const PANEL_WIDTH = 304;
-const PANEL_HEIGHT = 340;
+const PANEL_WIDTH = 320;
+const PANEL_HEIGHT = 380;
 const PANEL_MARGIN = 16;
 const PANEL_GAP = 14;
 
@@ -40,6 +40,14 @@ interface PanelPosition {
 interface PanelSelection {
   repoId: string;
   selectionAtOpen: string | null;
+}
+
+interface SpecimenSnapshot {
+  repoId: string;
+  items: DecisionListItem[];
+  featuredId: string | null;
+  details: Record<string, DecisionDetail>;
+  failed: boolean;
 }
 
 const formatDate = (value?: string | null): string | null => {
@@ -56,6 +64,62 @@ const ownerOf = (repo: Repository): string | null => {
   return namespace || null;
 };
 
+const statusBadgeClass = (state?: string | null): string => {
+  switch (state) {
+    case 'ACTIVE':
+      return 'status-badge-active';
+    case 'SUPERSEDED':
+      return 'status-badge-superseded';
+    case 'REJECTED':
+      return 'status-badge-rejected';
+    default:
+      return 'status-badge-unresolved';
+  }
+};
+
+const statusDotClass = (state?: string | null): string => {
+  switch (state) {
+    case 'ACTIVE':
+      return 'status-dot-active';
+    case 'SUPERSEDED':
+      return 'status-dot-superseded';
+    case 'REJECTED':
+      return 'status-dot-rejected';
+    default:
+      return 'status-dot-unresolved';
+  }
+};
+
+const pickFeaturedDecision = (items: DecisionListItem[]): DecisionListItem | null => {
+  if (items.length === 0) return null;
+  const activeWithLineage = items.find(
+    (item) =>
+      item.state === 'ACTIVE' &&
+      ((item.supersedes?.length ?? 0) > 0 || (item.superseded_by?.length ?? 0) > 0),
+  );
+  if (activeWithLineage) return activeWithLineage;
+  const anyWithLineage = items.find(
+    (item) => (item.supersedes?.length ?? 0) > 0 || (item.superseded_by?.length ?? 0) > 0,
+  );
+  if (anyWithLineage) return anyWithLineage;
+  const active = items.find((item) => item.state === 'ACTIVE');
+  return active ?? items[0];
+};
+
+const sourceLabelOf = (detail: DecisionDetail | null, item: DecisionListItem | null): string | null => {
+  const src = detail?.source;
+  if (src?.type) {
+    return src.number != null ? `${src.type} #${src.number}` : src.type;
+  }
+  const url = detail?.citations?.[0]?.source_url || item?.source_url;
+  if (!url) return null;
+  const prMatch = /\/pull\/(\d+)/i.exec(url);
+  if (prMatch) return `PR #${prMatch[1]}`;
+  const issueMatch = /\/issues\/(\d+)/i.exec(url);
+  if (issueMatch) return `Issue #${issueMatch[1]}`;
+  return 'Verified source';
+};
+
 export const Hero: React.FC<HeroProps> = ({
   onNavigateToWorkspace,
   repositories = [],
@@ -63,7 +127,6 @@ export const Hero: React.FC<HeroProps> = ({
   onSelectRepo,
 }) => {
   const heroRef = useRef<HTMLElement>(null);
-  const [layout, setLayout] = useState<OrbitLayout>('wide');
   const [hoveredRepoId, setHoveredRepoId] = useState<string | null>(null);
   const [panelState, setPanelState] = useState<PanelSelection | null>(null);
   const [panelPos, setPanelPos] = useState<PanelPosition | null>(null);
@@ -71,41 +134,114 @@ export const Hero: React.FC<HeroProps> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const elapsedRef = useRef(0);
-  const hoveredRef = useRef<string | null>(null);
-  const selectedIdRef = useRef<string | null>(null);
-  const panelOpenRef = useRef(false);
-  const repaintRef = useRef<() => void>(() => {});
+  // Live Decision Specimen state (keyed by repoId — never flashes stale data across repos)
+  const [specimen, setSpecimen] = useState<SpecimenSnapshot | null>(null);
+  const [activeDecisionState, setActiveDecisionState] = useState<{
+    repoId: string;
+    id: string;
+  } | null>(null);
 
   const selectedRepoId = selectedRepo?.id ?? null;
 
-  // Keep the star slots comfortable on smaller viewports.
+  // Fetch a real decision specimen + detail for the active repository.
   useEffect(() => {
-    const mobile = window.matchMedia('(max-width: 767px)');
-    const wide = window.matchMedia('(min-width: 1100px)');
-    const update = () => {
-      setLayout(mobile.matches ? 'mobile' : wide.matches ? 'wide' : 'tablet');
+    if (!selectedRepoId || typeof fetch !== 'function') return;
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const list = await fetchRepositoryDecisions(selectedRepoId, { limit: 12 });
+        if (cancelled) return;
+        const items = list?.items ?? [];
+        const featured = pickFeaturedDecision(items);
+        let featuredDetail: DecisionDetail | null = null;
+        if (featured) {
+          try {
+            featuredDetail = await fetchDecisionDetail(featured.id);
+          } catch {
+            // Gracefully fall back to list item metadata if detail lookup fails
+          }
+        }
+        if (cancelled) return;
+        setSpecimen({
+          repoId: selectedRepoId,
+          items,
+          featuredId: featured?.id ?? null,
+          details: featuredDetail ? { [featuredDetail.id]: featuredDetail } : {},
+          failed: false,
+        });
+      } catch {
+        if (cancelled) return;
+        setSpecimen({
+          repoId: selectedRepoId,
+          items: [],
+          featuredId: null,
+          details: {},
+          failed: true,
+        });
+      }
     };
-    update();
-    mobile.addEventListener('change', update);
-    wide.addEventListener('change', update);
+
+    void load();
     return () => {
-      mobile.removeEventListener('change', update);
-      wide.removeEventListener('change', update);
+      cancelled = true;
     };
-  }, []);
+  }, [selectedRepoId]);
 
-  const shape = ORBIT_SHAPES[layout];
+  const currentSpecimen = specimen && specimen.repoId === selectedRepoId ? specimen : null;
+  const activeDecisionId =
+    activeDecisionState && activeDecisionState.repoId === selectedRepoId
+      ? activeDecisionState.id
+      : currentSpecimen?.featuredId ?? null;
 
-  const stars = useMemo(
-    () =>
-      repositories.map((repo, index) => ({
-        repo,
-        index,
-        start: orbitPoint(starAngle(index, repositories.length, 0), shape),
-      })),
-    [repositories, shape],
+  // Fetch neighboring decision detail lazily when clicking the lineage strip.
+  useEffect(() => {
+    if (!selectedRepoId || !activeDecisionId || !currentSpecimen) return;
+    if (currentSpecimen.details[activeDecisionId]) return;
+    let cancelled = false;
+
+    const loadNeighbor = async () => {
+      try {
+        const detail = await fetchDecisionDetail(activeDecisionId);
+        if (cancelled) return;
+        setSpecimen((prev) => {
+          if (!prev || prev.repoId !== selectedRepoId) return prev;
+          return {
+            ...prev,
+            details: { ...prev.details, [detail.id]: detail },
+          };
+        });
+      } catch {
+        // Keep whatever list summary we already have
+      }
+    };
+
+    void loadNeighbor();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRepoId, activeDecisionId, currentSpecimen]);
+
+  const activeItem = useMemo(() => {
+    if (!currentSpecimen || !activeDecisionId) return null;
+    return currentSpecimen.items.find((item) => item.id === activeDecisionId) ?? null;
+  }, [currentSpecimen, activeDecisionId]);
+
+  const activeDetail =
+    currentSpecimen && activeDecisionId ? currentSpecimen.details[activeDecisionId] ?? null : null;
+
+  const specimenLoading = selectedRepoId !== null && currentSpecimen === null;
+  const activeSummary = activeDetail?.summary ?? activeItem?.summary ?? null;
+  const activeState = activeDetail?.state ?? activeItem?.state ?? null;
+  const activeDate = formatDate(
+    activeDetail?.effective_at ?? activeDetail?.recorded_at ?? activeItem?.date ?? null,
   );
+  const activeQuote = activeDetail?.citations?.[0] ?? null;
+  const activeSupersedes = activeDetail?.supersedes ?? activeItem?.supersedes ?? [];
+  const activeSupersededBy = activeDetail?.superseded_by ?? activeItem?.superseded_by ?? [];
+  const activeSourceLabel = sourceLabelOf(activeDetail, activeItem);
+  const isViewingNeighbor =
+    Boolean(currentSpecimen?.featuredId) && activeDecisionId !== currentSpecimen?.featuredId;
 
   const closePanel = useCallback((restoreFocus = false) => {
     setPanelState(null);
@@ -117,45 +253,28 @@ export const Hero: React.FC<HeroProps> = ({
     (repo: Repository, trigger: HTMLButtonElement) => {
       const rect = trigger.getBoundingClientRect();
       const heroRect = heroRef.current?.getBoundingClientRect();
-      const contentRect = heroRef.current
-        ?.querySelector('.cw-hero-content')
-        ?.getBoundingClientRect();
 
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
-      const minLeft = (heroRect?.left ?? 0) + 10;
-      const maxLeft = window.innerWidth - PANEL_WIDTH - PANEL_MARGIN;
-      const minTop = (heroRect?.top ?? 0) + 12;
-      const maxTop = window.innerHeight - PANEL_HEIGHT - PANEL_MARGIN;
+      const minLeft = Math.max((heroRect?.left ?? 0) + PANEL_MARGIN, PANEL_MARGIN);
+      const maxLeft = Math.max(minLeft, window.innerWidth - PANEL_WIDTH - PANEL_MARGIN);
+      const minTop = Math.max((heroRect?.top ?? 0) + 12, 74);
+      const maxTop = Math.max(minTop, window.innerHeight - PANEL_HEIGHT - PANEL_MARGIN);
 
       const clamp = (value: number, min: number, max: number) =>
         Math.max(min, Math.min(value, max));
 
       const candidates: PanelPosition[] = [
-        { left: rect.right + PANEL_GAP, top: centerY - PANEL_HEIGHT / 2 },
-        { left: rect.left - PANEL_GAP - PANEL_WIDTH, top: centerY - PANEL_HEIGHT / 2 },
         { left: centerX - PANEL_WIDTH / 2, top: rect.top - PANEL_GAP - PANEL_HEIGHT },
         { left: centerX - PANEL_WIDTH / 2, top: rect.bottom + PANEL_GAP },
+        { left: rect.right + PANEL_GAP, top: centerY - PANEL_HEIGHT / 2 },
+        { left: rect.left - PANEL_GAP - PANEL_WIDTH, top: centerY - PANEL_HEIGHT / 2 },
       ].map((candidate) => ({
         left: clamp(candidate.left, minLeft, maxLeft),
-        top: clamp(candidate.top, minTop, Math.max(minTop, maxTop)),
+        top: clamp(candidate.top, minTop, maxTop),
       }));
 
-      const overlapsContent = (candidate: PanelPosition) => {
-        if (!contentRect || contentRect.width === 0) return false;
-        const pad = 12;
-        const right = candidate.left + PANEL_WIDTH;
-        const bottom = candidate.top + PANEL_HEIGHT;
-        return !(
-          right < contentRect.left - pad ||
-          candidate.left > contentRect.right + pad ||
-          bottom < contentRect.top - pad ||
-          candidate.top > contentRect.bottom + pad
-        );
-      };
-
-      const position = candidates.find((candidate) => !overlapsContent(candidate)) ?? candidates[0];
-
+      const position = candidates[0];
       panelTriggerRef.current = trigger;
       setPanelPos(position);
       setPanelState({ repoId: repo.id, selectionAtOpen: selectedRepoId });
@@ -169,8 +288,6 @@ export const Hero: React.FC<HeroProps> = ({
     [repositories, panelRepoId],
   );
 
-  // The panel closes itself the moment the app's real selection moves, without
-  // an extra state-syncing effect.
   const openPanelRepo =
     panelState && panelRepo && panelState.selectionAtOpen === selectedRepoId ? panelRepo : null;
 
@@ -178,363 +295,7 @@ export const Hero: React.FC<HeroProps> = ({
   const panelOwner = openPanelRepo ? ownerOf(openPanelRepo) : null;
   const panelRebuilt = openPanelRepo ? formatDate(openPanelRepo.last_rebuilt_at) : null;
 
-  // One pointer + orbit loop drives star positions, proximity, waves and glow.
-  useEffect(() => {
-    const hero = heroRef.current;
-    if (!hero) return;
-
-    const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const waveEls = Array.from(hero.querySelectorAll<SVGPathElement>('[data-cw-wave]'));
-    const basePaths = waveEls.map((el) => el.getAttribute('d') ?? '');
-    const glow = hero.querySelector<HTMLElement>('[data-cw-wave-glow]');
-    const arcSvg = hero.querySelector<SVGSVGElement>('.cw-arc-svg');
-    const selectedSeg = hero.querySelector<SVGPathElement>('[data-cw-seg="selected"]');
-    const hoveredSeg = hero.querySelector<SVGPathElement>('[data-cw-seg="hovered"]');
-    const pauseArc = () => {
-      if (typeof arcSvg?.pauseAnimations === 'function') arcSvg.pauseAnimations();
-    };
-    const unpauseArc = () => {
-      if (typeof arcSvg?.unpauseAnimations === 'function') arcSvg.unpauseAnimations();
-    };
-    if (document.hidden || reduceQuery.matches) pauseArc();
-
-    const starEls = new Map<string, HTMLButtonElement>();
-    hero.querySelectorAll<HTMLButtonElement>('[data-cw-repo]').forEach((el) => {
-      const id = el.dataset.cwRepo;
-      if (id) starEls.set(id, el);
-    });
-
-    const particles = Array.from(hero.querySelectorAll<SVGCircleElement>('.cw-particle')).map(
-      (el) => ({
-        el,
-        x: Number(el.getAttribute('cx') ?? 0),
-        y: Number(el.getAttribute('cy') ?? 0),
-        base: Number(el.getAttribute('opacity') ?? 0.3),
-        painted: -1,
-      }),
-    );
-    const dust = Array.from(hero.querySelectorAll<HTMLElement>('.cw-orbit-dust')).map((el) => ({
-      el,
-      angle: Number(el.dataset.cwDustAngle ?? 0),
-      painted: -1,
-    }));
-
-    const state = {
-      targetX: 0,
-      targetY: 0,
-      x: 0,
-      y: 0,
-      width: 0,
-      height: 0,
-      inside: false,
-      energy: 0,
-      raf: 0,
-      visible: !document.hidden,
-      last: 0,
-      elapsed: elapsedRef.current,
-      paths: [] as string[],
-      angles: new Map<string, number>(),
-    };
-
-    const setNear = (el: HTMLElement | SVGElement, value: number, key: 'near' | 'paint') => {
-      const previous = Number(el.dataset[`cw${key === 'near' ? 'Near' : 'Paint'}`] ?? 0);
-      if (Math.abs(previous - value) < 0.012) return;
-      el.dataset[`cw${key === 'near' ? 'Near' : 'Paint'}`] = value.toFixed(3);
-      if (key === 'near') el.style.setProperty('--cw-near', value.toFixed(3));
-      else el.style.filter = value > 0.02 ? `brightness(${(1 + value * 1.5).toFixed(2)})` : '';
-    };
-
-    const placeStar = (el: HTMLButtonElement, left: number, top: number) => {
-      if (!el.dataset.cwPlaced) {
-        el.dataset.cwPlaced = '1';
-        el.style.left = '0';
-        el.style.top = '0';
-      }
-      const px = (left / 100) * state.width;
-      const py = (top / 100) * state.height;
-      el.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%)`;
-    };
-
-    const setFlag = (el: HTMLElement, name: string, on: boolean) => {
-      if (el.classList.contains(name) !== on) el.classList.toggle(name, on);
-    };
-
-    const paintStars = () => {
-      for (const star of stars) {
-        const angle = starAngle(star.index, stars.length, state.elapsed);
-        const point = orbitPoint(angle, shape);
-        state.angles.set(star.repo.id, angle);
-
-        const el = starEls.get(star.repo.id);
-        if (!el) continue;
-        placeStar(el, point.left, point.top);
-        setFlag(el, 'is-tip-left', point.left < 20);
-        setFlag(el, 'is-tip-right', point.left > 80);
-        setFlag(el, 'is-tip-below', point.top < 26);
-
-        if (state.width > 0 && state.height > 0) {
-          const dx = state.x - (point.left / 100) * state.width;
-          const dy = state.y - (point.top / 100) * state.height;
-          const closeness = Math.max(0, 1 - Math.hypot(dx, dy) / STAR_RADIUS);
-          setNear(el, closeness ** 1.7 * state.energy, 'near');
-        } else {
-          setNear(el, 0, 'near');
-        }
-      }
-    };
-
-    const paintHighlights = () => {
-      const selectedAngle = selectedIdRef.current
-        ? state.angles.get(selectedIdRef.current)
-        : undefined;
-      if (selectedSeg) {
-        selectedSeg.setAttribute(
-          'd',
-          selectedAngle === undefined ? '' : arcSegmentPath(selectedAngle, 6, shape),
-        );
-      }
-      const hoveredAngle = hoveredRef.current ? state.angles.get(hoveredRef.current) : undefined;
-      if (hoveredSeg) {
-        hoveredSeg.setAttribute(
-          'd',
-          hoveredAngle === undefined ? '' : arcSegmentPath(hoveredAngle, 6, shape),
-        );
-      }
-    };
-
-    const toBackdrop = () => {
-      const scale = Math.max(state.width / 1600, state.height / 900);
-      const offsetX = (state.width - 1600 * scale) / 2;
-      const offsetY = (state.height - 900 * scale) / 2;
-      return { scale, offsetX, offsetY };
-    };
-
-    const paintWaves = () => {
-      if (state.width === 0 || state.height === 0) return;
-      const { scale, offsetX, offsetY } = toBackdrop();
-      const influences: WaveInfluence[] = [];
-
-      if (state.energy > 0.004) {
-        influences.push({
-          x: (state.x - offsetX) / Math.max(scale, 0.0001),
-          y: (state.y - offsetY) / Math.max(scale, 0.0001),
-          energy: state.energy,
-          reach: 300,
-        });
-      }
-
-      const hoveredAngle = hoveredRef.current ? state.angles.get(hoveredRef.current) : undefined;
-      let focusPoint: { x: number; y: number } | null = null;
-      if (hoveredAngle !== undefined) {
-        const point = orbitPoint(hoveredAngle, shape);
-        const px = (point.left / 100) * state.width;
-        const py = (point.top / 100) * state.height;
-        focusPoint = {
-          x: (px - offsetX) / Math.max(scale, 0.0001),
-          y: (py - offsetY) / Math.max(scale, 0.0001),
-        };
-        influences.push({ ...focusPoint, energy: 0.6, reach: 260 });
-      }
-
-      for (let i = 0; i < waveEls.length; i += 1) {
-        const next =
-          influences.length > 0
-            ? deformWave(WAVE_FIELD[i].points, influences)
-            : basePaths[i];
-        if (state.paths[i] !== next) {
-          waveEls[i].setAttribute('d', next);
-          state.paths[i] = next;
-        }
-      }
-
-      if (glow) {
-        if (focusPoint) {
-          const px = focusPoint.x * scale + offsetX;
-          const py = focusPoint.y * scale + offsetY;
-          glow.style.transform = `translate3d(${px - 310}px, ${py - 310}px, 0)`;
-          glow.style.opacity = (0.34 + state.energy * 0.12).toFixed(3);
-        } else {
-          const gate = Math.min(
-            1,
-            Math.max(0, (state.y / Math.max(state.height, 1) - 0.42) / 0.18),
-          );
-          glow.style.transform = `translate3d(${state.x - 310}px, ${state.y - 310}px, 0)`;
-          glow.style.opacity = (state.energy * gate * 0.9).toFixed(3);
-        }
-      }
-    };
-
-    const paintParticles = () => {
-      if (state.width === 0 || state.height === 0 || state.energy <= 0.004) {
-        for (const particle of particles) {
-          if (particle.painted !== 0) {
-            particle.el.style.filter = '';
-            particle.painted = 0;
-          }
-        }
-        return;
-      }
-      const { scale, offsetX, offsetY } = toBackdrop();
-      const px = (state.x - offsetX) / Math.max(scale, 0.0001);
-      const py = (state.y - offsetY) / Math.max(scale, 0.0001);
-      for (const particle of particles) {
-        const distance = Math.hypot(particle.x - px, particle.y - py);
-        const near = Math.max(0, 1 - distance / 130) * state.energy;
-        setNear(particle.el, near, 'paint');
-      }
-    };
-
-    const paintDust = () => {
-      if (state.width === 0 || state.height === 0) return;
-      for (const item of dust) {
-        const point = orbitPoint(item.angle, shape);
-        const dx = state.x - (point.left / 100) * state.width;
-        const dy = state.y - (point.top / 100) * state.height;
-        const near = Math.max(0, 1 - Math.hypot(dx, dy) / 150) * state.energy;
-        setNear(item.el, near, 'paint');
-      }
-    };
-
-    const paintAll = () => {
-      paintStars();
-      paintHighlights();
-      paintWaves();
-      paintParticles();
-      paintDust();
-    };
-
-    const orbiting = () =>
-      !reduceQuery.matches && !panelOpenRef.current && !hoveredRef.current;
-
-    const frame = (now: number) => {
-      state.raf = 0;
-      if (!state.visible) return;
-
-      const dt = state.last ? Math.min(64, now - state.last) : 16;
-      state.last = now;
-      if (orbiting()) state.elapsed += dt;
-
-      state.x += (state.targetX - state.x) * 0.18;
-      state.y += (state.targetY - state.y) * 0.18;
-      const targetEnergy = state.inside ? 1 : 0;
-      state.energy += (targetEnergy - state.energy) * 0.1;
-      if (!state.inside && state.energy < 0.008) state.energy = 0;
-
-      paintAll();
-
-      const steady =
-        Math.abs(state.targetX - state.x) < 0.4 &&
-        Math.abs(state.targetY - state.y) < 0.4 &&
-        Math.abs(targetEnergy - state.energy) < 0.01;
-
-      if (orbiting() || !steady) state.raf = requestAnimationFrame(frame);
-    };
-
-    const schedule = () => {
-      if (state.raf || !state.visible) return;
-      state.raf = requestAnimationFrame(frame);
-    };
-
-    const handleMove = (event: PointerEvent) => {
-      if (event.pointerType === 'touch' || reduceQuery.matches) return;
-      const rect = hero.getBoundingClientRect();
-      state.width = rect.width;
-      state.height = rect.height;
-      state.targetX = event.clientX - rect.left;
-      state.targetY = event.clientY - rect.top;
-      if (!state.inside) {
-        state.inside = true;
-        if (state.energy === 0) {
-          state.x = state.targetX;
-          state.y = state.targetY;
-        }
-      }
-      schedule();
-    };
-
-    const handleLeave = () => {
-      state.inside = false;
-      schedule();
-    };
-
-    const measure = () => {
-      const rect = hero.getBoundingClientRect();
-      state.width = rect.width;
-      state.height = rect.height;
-      paintAll();
-    };
-
-    const handleVisibility = () => {
-      state.visible = !document.hidden;
-      hero.classList.toggle('is-paused', !state.visible);
-      if (state.visible) {
-        state.last = 0;
-        if (!reduceQuery.matches) unpauseArc();
-        schedule();
-      } else {
-        if (state.raf) cancelAnimationFrame(state.raf);
-        state.raf = 0;
-        pauseArc();
-      }
-    };
-
-    const handleMotionPreference = () => {
-      if (!reduceQuery.matches) {
-        if (!document.hidden) unpauseArc();
-        schedule();
-        return;
-      }
-      pauseArc();
-      if (state.raf) cancelAnimationFrame(state.raf);
-      state.raf = 0;
-      state.inside = false;
-      state.energy = 0;
-      state.x = state.targetX;
-      state.y = state.targetY;
-      paintAll();
-    };
-
-    measure();
-    hero.classList.toggle('is-paused', document.hidden);
-    hero.addEventListener('pointermove', handleMove, { passive: true });
-    hero.addEventListener('pointerleave', handleLeave);
-    hero.addEventListener('pointercancel', handleLeave);
-    document.addEventListener('visibilitychange', handleVisibility);
-    reduceQuery.addEventListener('change', handleMotionPreference);
-    const observer = new ResizeObserver(measure);
-    observer.observe(hero);
-
-    repaintRef.current = schedule;
-    if (orbiting()) schedule();
-    else paintAll();
-
-    return () => {
-      if (state.raf) cancelAnimationFrame(state.raf);
-      elapsedRef.current = state.elapsed;
-      repaintRef.current = () => {};
-      hero.removeEventListener('pointermove', handleMove);
-      hero.removeEventListener('pointerleave', handleLeave);
-      hero.removeEventListener('pointercancel', handleLeave);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      reduceQuery.removeEventListener('change', handleMotionPreference);
-      observer.disconnect();
-      hero.classList.remove('is-paused');
-    };
-  }, [stars, shape]);
-
-  // Mirror interaction state into refs and repaint once (no React render per frame).
-  useEffect(() => {
-    hoveredRef.current = hoveredRepoId;
-    panelOpenRef.current = panelRepoId !== null;
-    repaintRef.current();
-  }, [hoveredRepoId, panelRepoId]);
-
-  useEffect(() => {
-    selectedIdRef.current = selectedRepoId;
-    repaintRef.current();
-  }, [selectedRepoId]);
-
-  // Dismiss the panel on Escape, outside press, or a viewport change.
+  // Dismiss the panel on Escape, outside press, or viewport resize.
   useEffect(() => {
     if (!panelRepoId) return;
 
@@ -562,7 +323,6 @@ export const Hero: React.FC<HeroProps> = ({
     };
   }, [panelRepoId, closePanel]);
 
-  // Move focus into the panel so keyboard users land on its content.
   useEffect(() => {
     if (!panelRepoId) return;
     panelRef.current?.focus({ preventScroll: true });
@@ -574,379 +334,883 @@ export const Hero: React.FC<HeroProps> = ({
     closePanel(true);
   };
 
+  const handleInvestigateRepo = () => {
+    closePanel(false);
+    onNavigateToWorkspace?.();
+  };
+
+  const handleOpenCommandPalette = () => {
+    const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'k',
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
+  const handleSelectLineageDecision = (decisionId: string) => {
+    if (!selectedRepoId) return;
+    setActiveDecisionState({ repoId: selectedRepoId, id: decisionId });
+  };
+
   return (
-    <section
-      className={`cw-hero${panelRepoId ? ' is-panel-open' : ''}`}
-      ref={heroRef}
-    >
-      <div className="cw-backdrop" aria-hidden="true">
-        <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
-          <defs>
-            <radialGradient id="cw-amb-olive" cx="50%" cy="36%" r="52%">
-              <stop offset="0%" stopColor="#757F6C" stopOpacity="0.12" />
-              <stop offset="55%" stopColor="#757F6C" stopOpacity="0.04" />
-              <stop offset="100%" stopColor="#080907" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="cw-amb-bronze" cx="64%" cy="76%" r="46%">
-              <stop offset="0%" stopColor="#B9915E" stopOpacity="0.09" />
-              <stop offset="100%" stopColor="#080907" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="cw-amb-sage" cx="34%" cy="80%" r="42%">
-              <stop offset="0%" stopColor="#8C806F" stopOpacity="0.07" />
-              <stop offset="100%" stopColor="#080907" stopOpacity="0" />
-            </radialGradient>
-
-            <linearGradient id="cw-line-sage" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#757F6C" stopOpacity="0.05" />
-              <stop offset="42%" stopColor="#8C806F" stopOpacity="0.62" />
-              <stop offset="100%" stopColor="#757F6C" stopOpacity="0.05" />
-            </linearGradient>
-            <linearGradient id="cw-line-bronze" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#8C806F" stopOpacity="0.05" />
-              <stop offset="55%" stopColor="#B9915E" stopOpacity="0.68" />
-              <stop offset="100%" stopColor="#8C806F" stopOpacity="0.05" />
-            </linearGradient>
-            <linearGradient id="cw-line-taupe" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#B9915E" stopOpacity="0.05" />
-              <stop offset="48%" stopColor="#8C806F" stopOpacity="0.56" />
-              <stop offset="100%" stopColor="#B9915E" stopOpacity="0.05" />
-            </linearGradient>
-
-            <radialGradient id="cw-shade-bronze" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#B9915E" stopOpacity="0.07" />
-              <stop offset="100%" stopColor="#B9915E" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="cw-shade-olive" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#757F6C" stopOpacity="0.06" />
-              <stop offset="100%" stopColor="#757F6C" stopOpacity="0" />
-            </radialGradient>
-          </defs>
-
-          {/* ambient light */}
-          <rect width="1600" height="900" fill="url(#cw-amb-olive)" />
-          <rect width="1600" height="900" fill="url(#cw-amb-sage)" />
-          <rect width="1600" height="900" fill="url(#cw-amb-bronze)" />
-
-          {/* particle field, a few of them twinkle */}
-          {Array.from({ length: 70 }).map((_, i) => {
-            const x = (i * 97) % 1600;
-            const y = (i * 53 + 17) % 900;
-            const twinkles = i % 5 === 0;
-            return (
-              <circle
-                key={i}
-                className={twinkles ? 'cw-particle is-twinkling' : 'cw-particle'}
-                cx={x}
-                cy={y}
-                r={i % 11 === 0 ? 1.2 : 0.8}
-                fill={i % 13 === 0 ? '#B9915E' : '#8C806F'}
-                opacity={i % 11 === 0 ? 0.5 : 0.28}
-                style={
-                  twinkles
-                    ? {
-                        animationDuration: `${8 + (i % 5) * 3.4}s`,
-                        animationDelay: `${-(i % 17) * 1.6}s`,
-                      }
-                    : undefined
-                }
-              />
-            );
-          })}
-
-          {/* atmospheric shading beneath selected curves */}
-          <ellipse cx="1130" cy="862" rx="520" ry="150" fill="url(#cw-shade-bronze)" />
-          <ellipse cx="360" cy="872" rx="480" ry="140" fill="url(#cw-shade-olive)" />
-
-          {/* flowing silk / topographic contour lines */}
-          <g className="cw-waves">
-            {WAVE_FIELD.map((wave, i) => (
-              <path
-                key={i}
-                data-cw-wave
-                className={`cw-wave-path${i % 3 === 0 ? ' is-drifting' : ''}`}
-                d={buildWavePath(wave.points)}
-                fill="none"
-                stroke={`url(#cw-line-${wave.tone})`}
-                strokeWidth={wave.width}
-                opacity={wave.opacity}
-                strokeLinecap="round"
-                style={{
-                  animationDuration: `${wave.drift}s`,
-                  animationDelay: `${-i * 1.7}s`,
-                }}
-              />
-            ))}
-          </g>
-        </svg>
-      </div>
-
-      <div className="cw-wave-glow" data-cw-wave-glow aria-hidden="true" />
-
-      <div className="cw-orbit">
+    <div className="w-full" style={{ color: 'var(--text)' }}>
+      {/* ── Above-the-Fold Asymmetric Editorial Hero ───────────────── */}
+      <section
+        ref={heroRef}
+        className={`cw-hero relative overflow-x-clip flex items-center px-5 sm:px-8 lg:px-12 py-10 sm:py-12 lg:py-14${
+          panelRepoId ? ' is-panel-open' : ''
+        }`}
+        style={{
+          minHeight: 'calc(100svh - var(--cw-header-h, 62px) - 52px)',
+          background: 'transparent',
+        }}
+      >
+        {/* Subtle decorative hairline arc indicator (preserves .cw-arc-seg contract) */}
         <svg
-          className="cw-arc-svg"
+          className="cw-arc-svg pointer-events-none absolute inset-0 w-full h-full opacity-40"
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
           aria-hidden="true"
           focusable="false"
         >
-          <defs>
-            <linearGradient id="cw-arc-grad" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#757F6C" stopOpacity="0.45" />
-              <stop offset="50%" stopColor="#B9915E" stopOpacity="0.7" />
-              <stop offset="100%" stopColor="#8C806F" stopOpacity="0.45" />
-            </linearGradient>
-            <radialGradient id="cw-light-glow">
-              <stop offset="0%" stopColor="#F1DFC0" stopOpacity="0.5" />
-              <stop offset="55%" stopColor="#E6D3AE" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#E6D3AE" stopOpacity="0" />
-            </radialGradient>
-          </defs>
-          <ellipse
-            className="cw-arc-line"
-            cx={shape.cx}
-            cy={shape.cy}
-            rx={shape.rx}
-            ry={shape.ry}
-            pathLength={1000}
-            vectorEffect="non-scaling-stroke"
-            fill="none"
-            stroke="url(#cw-arc-grad)"
-          />
-          <g className="cw-arc-light">
-            <ellipse rx="0.62" ry="0.95" fill="url(#cw-light-glow)" />
-            <ellipse rx="0.16" ry="0.26" fill="#F4E7CC" />
-            <animateMotion dur="52s" repeatCount="indefinite" path={orbitMotionPath(shape)} />
-          </g>
           <path
             data-cw-seg="selected"
             className={`cw-arc-seg${selectedRepoId ? ' is-selected' : ''}`}
-            d=""
+            d="M 6 92 Q 50 84 94 92"
             fill="none"
-            stroke="#B9915E"
-            strokeWidth="1.7"
+            stroke="var(--primary)"
+            strokeWidth="0.18"
             strokeLinecap="round"
             vectorEffect="non-scaling-stroke"
           />
           <path
             data-cw-seg="hovered"
             className={`cw-arc-seg${hoveredRepoId ? ' is-hovered' : ''}`}
-            d=""
+            d="M 6 92 Q 50 84 94 92"
             fill="none"
-            stroke="#E2C79B"
-            strokeWidth="1.7"
+            stroke="var(--secondary)"
+            strokeWidth="0.22"
             strokeLinecap="round"
             vectorEffect="non-scaling-stroke"
           />
         </svg>
 
-        {ORBIT_DUST.map((dust) => {
-          const point = orbitPoint(dust.angle, shape);
-          return (
-            <span
-              key={dust.angle}
-              className="cw-orbit-dust"
-              aria-hidden="true"
-              data-cw-dust-angle={dust.angle}
+        <div className="relative z-10 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          {/* ── Left Column: Editorial Headline + CTAs + Constellation ── */}
+          <div className="lg:col-span-6 xl:col-span-7 flex flex-col items-start text-left gap-6">
+            {/* Live Repository Eyebrow Pill */}
+            <div
+              className="cw-eyebrow inline-flex flex-wrap items-center gap-2.5 px-3.5 py-1.5 rounded-full border text-[11px] font-mono tracking-[0.04em]"
               style={{
-                left: `${point.left}%`,
-                top: `${point.top}%`,
-                width: dust.size * 2,
-                height: dust.size * 2,
-                opacity: dust.opacity,
+                backgroundColor: 'var(--surface-glass)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-muted)',
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
               }}
-            />
-          );
-        })}
+            >
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full motion-safe:animate-pulse shrink-0"
+                style={{
+                  backgroundColor: 'var(--secondary)',
+                  boxShadow: '0 0 8px var(--secondary)',
+                }}
+              />
+              {selectedRepo ? (
+                <>
+                  <span className="font-semibold" style={{ color: 'var(--text)' }}>
+                    {selectedRepo.name}
+                  </span>
+                  <span style={{ color: 'var(--border-strong)' }} aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="tabular-nums">
+                    <strong style={{ color: 'var(--text)' }}>{selectedRepo.counts.decisions}</strong>{' '}
+                    decisions
+                  </span>
+                  <span style={{ color: 'var(--border-strong)' }} aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="tabular-nums">
+                    <strong style={{ color: 'var(--text)' }}>{selectedRepo.counts.commits}</strong>{' '}
+                    commits
+                  </span>
+                </>
+              ) : (
+                <span className="uppercase tracking-[0.14em] text-[10px]">
+                  Code Archeology · Temporal Decision Provenance
+                </span>
+              )}
+            </div>
 
-        {stars.length > 0 && (
-          <div className="cw-orbit-stars" role="group" aria-label="Repositories">
-            {stars.map(({ repo, start }, index) => {
-              const isSelected = selectedRepoId === repo.id;
-              const isOpen = panelRepoId === repo.id;
-              const branch = branchFromScope(repo.scope);
-              return (
-                <button
-                  key={repo.id}
-                  type="button"
-                  data-cw-repo={repo.id}
-                  className={`cw-repo-star${isSelected ? ' is-selected' : ''}`}
-                  style={{ left: `${start.left}%`, top: `${start.top}%` }}
-                  aria-label={`Repository ${repo.name}, ${
-                    isSelected ? 'current repository' : 'switch repository'
-                  }${branch ? `, branch ${branch}` : ''}`}
-                  aria-haspopup="dialog"
-                  aria-expanded={isOpen}
-                  aria-controls={isOpen ? 'cw-repo-panel' : undefined}
-                  aria-describedby={`cw-repo-tip-${index}`}
-                  onPointerEnter={() => setHoveredRepoId(repo.id)}
-                  onPointerLeave={() =>
-                    setHoveredRepoId((current) => (current === repo.id ? null : current))
-                  }
-                  onFocus={() => setHoveredRepoId(repo.id)}
-                  onBlur={() =>
-                    setHoveredRepoId((current) => (current === repo.id ? null : current))
-                  }
-                  onClick={(event) => {
-                    if (isOpen) {
-                      closePanel(true);
-                      return;
-                    }
-                    openPanel(repo, event.currentTarget);
+            {/* Monumental Display Headline */}
+            <h1
+              className="text-5xl sm:text-6xl xl:text-[4.65rem] font-bold tracking-[-0.04em] leading-[0.98]"
+              style={{
+                fontFamily: 'var(--font-display)',
+                color: 'var(--text)',
+                textWrap: 'balance',
+              }}
+            >
+              Excavate the{' '}
+              <em
+                className="font-normal inline-block"
+                style={{
+                  fontFamily: 'var(--font-serif)',
+                  fontStyle: 'italic',
+                  color: 'var(--primary)',
+                  paddingRight: '0.06em',
+                }}
+              >
+                why
+              </em>{' '}
+              behind every line.
+            </h1>
+
+            {/* Editorial Tagline */}
+            <p
+              className="text-base sm:text-lg leading-relaxed max-w-xl"
+              style={{
+                color: 'var(--text-muted)',
+                textWrap: 'balance',
+              }}
+            >
+              Every line carries a debate, a revert, or a constraint. CodeWhy surfaces character-verified reasoning from real Git history — and refuses to guess when evidence is missing.
+            </p>
+
+            {/* Primary CTA + Command Palette Trigger */}
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigateToWorkspace?.()}
+                className="group inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl text-sm font-semibold transition-all duration-200 hover:-translate-y-0.5 cursor-pointer border"
+                style={{
+                  backgroundColor: 'var(--primary)',
+                  color: 'var(--accent-contrast)',
+                  borderColor: 'var(--primary-strong, var(--primary))',
+                  boxShadow: '0 10px 28px var(--primary-glow, rgba(224, 159, 90, 0.25))',
+                }}
+              >
+                <span>Start Investigation</span>
+                <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenCommandPalette}
+                className="inline-flex items-center gap-2 px-4 py-3.5 rounded-xl text-sm font-medium border transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface-glass)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                  backdropFilter: 'blur(12px)',
+                  WebkitBackdropFilter: 'blur(12px)',
+                }}
+              >
+                <Command className="w-3.5 h-3.5" style={{ color: 'var(--text-subtle)' }} />
+                <span>Command Palette</span>
+                <kbd
+                  className="ml-1 px-1.5 py-0.5 rounded font-mono text-[10px] border"
+                  style={{
+                    backgroundColor: 'var(--surface-lowest)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-muted)',
                   }}
                 >
-                  <span className="cw-star-halo" aria-hidden="true" />
-                  <span className="cw-star-ring" aria-hidden="true" />
-                  <span className="cw-star-dot" aria-hidden="true" />
-                  <span className="cw-star-tip" id={`cw-repo-tip-${index}`} role="tooltip">
-                    <span className="cw-tip-head">
-                      <GitBranch className="cw-tip-icon" aria-hidden="true" />
-                      <span className="cw-tip-kind">Repository</span>
-                    </span>
-                    <span className="cw-tip-name">{repo.name}</span>
-                    <span className={`cw-tip-state${isSelected ? ' is-current' : ''}`}>
-                      {isSelected ? 'Current repository' : 'Switch repository'}
-                    </span>
-                    {branch && <span className="cw-tip-branch">branch {branch}</span>}
+                  ⌘K
+                </kbd>
+              </button>
+            </div>
+
+            {/* Compact Interactive Repository Constellation Strip */}
+            {repositories.length > 0 && (
+              <div className="w-full pt-5 border-t" style={{ borderColor: 'var(--border-subtle, var(--border))' }}>
+                <p
+                  className="font-mono text-[10px] uppercase tracking-[0.18em] mb-3"
+                  style={{ color: 'var(--text-subtle)' }}
+                >
+                  Indexed Constellation · Select a node to inspect
+                </p>
+                <div
+                  className="flex flex-wrap items-center gap-2.5"
+                  role="group"
+                  aria-label="Repositories"
+                >
+                  {repositories.map((repo, index) => {
+                    const isSelected = selectedRepoId === repo.id;
+                    const isOpen = panelRepoId === repo.id;
+                    const branch = branchFromScope(repo.scope);
+
+                    return (
+                      <button
+                        key={repo.id}
+                        type="button"
+                        data-cw-repo={repo.id}
+                        className={`cw-repo-star group${isSelected ? ' is-selected' : ''}`}
+                        aria-label={`Repository ${repo.name}, ${
+                          isSelected ? 'current repository' : 'switch repository'
+                        }${branch ? `, branch ${branch}` : ''}`}
+                        aria-haspopup="dialog"
+                        aria-expanded={isOpen}
+                        aria-controls={isOpen ? 'cw-repo-panel' : undefined}
+                        aria-describedby={`cw-repo-tip-${index}`}
+                        onPointerEnter={() => setHoveredRepoId(repo.id)}
+                        onPointerLeave={() =>
+                          setHoveredRepoId((current) => (current === repo.id ? null : current))
+                        }
+                        onFocus={() => setHoveredRepoId(repo.id)}
+                        onBlur={() =>
+                          setHoveredRepoId((current) => (current === repo.id ? null : current))
+                        }
+                        onClick={(event) => {
+                          if (isOpen) {
+                            closePanel(true);
+                            return;
+                          }
+                          openPanel(repo, event.currentTarget);
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full shrink-0 transition-transform duration-150 group-hover:scale-125"
+                          style={{
+                            backgroundColor: isSelected ? 'var(--primary)' : 'var(--text-subtle)',
+                            boxShadow: isSelected ? '0 0 8px var(--primary)' : 'none',
+                          }}
+                        />
+                        <span className="font-medium whitespace-nowrap">{repo.name}</span>
+                        {branch && (
+                          <span
+                            className="text-[10px] opacity-80 hidden sm:inline whitespace-nowrap"
+                            style={{ color: isSelected ? 'var(--primary)' : 'var(--text-subtle)' }}
+                          >
+                            :{branch}
+                          </span>
+                        )}
+
+                        {/* Edge-safe Hover Tooltip (opens below to avoid overlapping eyebrow or upper rows) */}
+                        <span
+                          id={`cw-repo-tip-${index}`}
+                          role="tooltip"
+                          className="pointer-events-none absolute top-[calc(100%+10px)] z-30 w-max max-w-[220px] px-3 py-2 rounded-lg border text-left opacity-0 invisible group-hover:opacity-100 group-hover:visible group-focus-visible:opacity-100 group-focus-visible:visible transition-all duration-150 shadow-xl"
+                          style={{
+                            left: index === 0 ? 0 : '50%',
+                            transform: index === 0 ? 'none' : 'translateX(-50%)',
+                            backgroundColor: 'var(--surface-raised)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <span className="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.14em]" style={{ color: 'var(--text-subtle)' }}>
+                            <GitBranch className="w-3 h-3" style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                            <span>Repository</span>
+                          </span>
+                          <span className="block mt-1 font-mono text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                            {repo.name}
+                          </span>
+                          <span
+                            className="block mt-0.5 font-mono text-[9px] uppercase tracking-[0.12em]"
+                            style={{ color: isSelected ? 'var(--primary)' : 'var(--secondary)' }}
+                          >
+                            {isSelected ? 'Current repository' : 'Switch repository'}
+                          </span>
+                          {branch && (
+                            <span className="block mt-0.5 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              branch {branch}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* ── Right Column: Live Interactive Decision Specimen Card ── */}
+          <div className="lg:col-span-6 xl:col-span-5">
+            <div
+              className="relative rounded-2xl border overflow-hidden transition-colors duration-200"
+              style={{
+                backgroundColor: 'var(--surface-glass)',
+                borderColor: 'var(--border-strong)',
+                boxShadow:
+                  '0 28px 80px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                backdropFilter: 'blur(22px)',
+                WebkitBackdropFilter: 'blur(22px)',
+              }}
+            >
+              {/* Top architectural copper/verdigris hairline */}
+              <span
+                aria-hidden="true"
+                className="block h-[2px] w-full"
+                style={{
+                  background:
+                    'linear-gradient(90deg, var(--primary) 0%, var(--secondary) 65%, transparent 100%)',
+                }}
+              />
+
+              {/* Dossier Card Header */}
+              <div
+                className="flex items-center justify-between gap-3 px-6 py-3.5 border-b"
+                style={{
+                  borderColor: 'var(--border)',
+                  backgroundColor: 'var(--surface-lowest)',
+                }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      activeState ? statusDotClass(activeState) : ''
+                    }`}
+                    style={!activeState ? { backgroundColor: 'var(--secondary)' } : undefined}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="font-mono text-[10px] uppercase tracking-[0.16em] truncate"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {activeDecisionId ? `Specimen · ${activeDecisionId}` : 'Live Decision Specimen'}
                   </span>
+                </div>
+
+                {activeState ? (
+                  <span
+                    className={`shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] px-2.5 py-0.5 rounded-full ${statusBadgeClass(
+                      activeState,
+                    )}`}
+                  >
+                    {activeState}
+                  </span>
+                ) : selectedRepo?.fixture ? (
+                  <span
+                    className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] px-2 py-0.5 rounded-full border"
+                    style={{
+                      color: 'var(--amber)',
+                      borderColor: 'var(--amber-border, var(--border))',
+                      backgroundColor: 'var(--amber-soft, transparent)',
+                    }}
+                  >
+                    Sample
+                  </span>
+                ) : null}
+              </div>
+
+              {/* Dossier Body */}
+              <div className="p-6 space-y-5">
+                {specimenLoading ? (
+                  <div className="space-y-4 py-2" aria-label="Loading live decision specimen">
+                    <div className="h-6 w-3/4 rounded-lg skeleton-shimmer" />
+                    <div className="h-4 w-full rounded skeleton-shimmer" />
+                    <div className="h-20 w-full rounded-xl skeleton-shimmer" />
+                    <div className="h-8 w-2/3 rounded-lg skeleton-shimmer" />
+                  </div>
+                ) : activeSummary ? (
+                  <>
+                    {/* Decision Headline */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]" style={{ color: 'var(--text-subtle)' }}>
+                        {activeDate && <span>Effective {activeDate}</span>}
+                        {activeDate && activeSourceLabel && <span aria-hidden="true">·</span>}
+                        {activeSourceLabel && (
+                          <span style={{ color: 'var(--secondary)' }}>{activeSourceLabel}</span>
+                        )}
+                        {isViewingNeighbor && currentSpecimen?.featuredId && (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectLineageDecision(currentSpecimen.featuredId!)}
+                            className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border)',
+                              color: 'var(--primary)',
+                              backgroundColor: 'var(--surface-raised)',
+                            }}
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Reset</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <h2
+                        className="text-xl sm:text-[1.35rem] font-bold tracking-[-0.02em] leading-snug"
+                        style={{
+                          fontFamily: 'var(--font-display)',
+                          color: 'var(--text)',
+                        }}
+                      >
+                        {activeSummary}
+                      </h2>
+                    </div>
+
+                    {/* Verbatim Evidence Quote Bar */}
+                    {activeQuote ? (
+                      <blockquote
+                        className="pl-4 py-2.5 pr-3 rounded-r-xl border-l-2"
+                        style={{
+                          borderColor: 'var(--primary)',
+                          backgroundColor: 'var(--surface-raised)',
+                        }}
+                      >
+                        <p
+                          className="text-[1.08rem] leading-[1.45] line-clamp-4"
+                          style={{
+                            fontFamily: 'var(--font-serif)',
+                            fontStyle: 'italic',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          “{activeQuote.quote}”
+                        </p>
+                        <footer
+                          className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]"
+                          style={{ color: 'var(--text-subtle)' }}
+                        >
+                          <span>
+                            {activeQuote.author ? `@${activeQuote.author}` : activeQuote.source_type}
+                            {' · verbatim match'}
+                          </span>
+                          <span
+                            className="inline-flex items-center gap-1 font-semibold"
+                            style={{ color: 'var(--secondary)' }}
+                          >
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            Verified
+                          </span>
+                        </footer>
+                      </blockquote>
+                    ) : activeDetail?.rationale ? (
+                      <div
+                        className="pl-4 py-2.5 pr-3 rounded-r-xl border-l-2"
+                        style={{
+                          borderColor: 'var(--secondary)',
+                          backgroundColor: 'var(--surface-raised)',
+                        }}
+                      >
+                        <p
+                          className="text-xs leading-relaxed line-clamp-3"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {activeDetail.rationale}
+                        </p>
+                      </div>
+                    ) : null}
+
+                    {/* Interactive Mini Lineage Strip */}
+                    {(activeSupersedes.length > 0 || activeSupersededBy.length > 0) && (
+                      <div
+                        className="pt-4 border-t space-y-2"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <p
+                          className="font-mono text-[10px] uppercase tracking-[0.16em]"
+                          style={{ color: 'var(--text-subtle)' }}
+                        >
+                          Decision Lineage · Click to step
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                          {activeSupersedes.slice(0, 2).map((prevId) => (
+                            <React.Fragment key={prevId}>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectLineageDecision(prevId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--surface-lowest)',
+                                  borderColor: 'var(--border)',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                <ArrowLeft className="w-3 h-3" aria-hidden="true" />
+                                <span>{prevId}</span>
+                              </button>
+                              <span style={{ color: 'var(--text-subtle)' }} aria-hidden="true">
+                                →
+                              </span>
+                            </React.Fragment>
+                          ))}
+
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold"
+                            style={{
+                              backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                              borderColor: 'var(--primary)',
+                              color: 'var(--text)',
+                            }}
+                          >
+                            {activeDecisionId}
+                          </span>
+
+                          {activeSupersededBy.slice(0, 2).map((nextId) => (
+                            <React.Fragment key={nextId}>
+                              <span style={{ color: 'var(--text-subtle)' }} aria-hidden="true">
+                                →
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectLineageDecision(nextId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--surface-lowest)',
+                                  borderColor: 'var(--border)',
+                                  color: 'var(--secondary)',
+                                }}
+                              >
+                                <span>{nextId}</span>
+                                <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : selectedRepo ? (
+                  /* Honest fallback specimen strictly from selectedRepo metadata */
+                  <div className="space-y-4">
+                    <div>
+                      <p
+                        className="font-mono text-[10px] uppercase tracking-[0.16em] mb-1"
+                        style={{ color: 'var(--text-subtle)' }}
+                      >
+                        Active Archive
+                      </p>
+                      <h2
+                        className="text-2xl font-bold tracking-[-0.025em]"
+                        style={{
+                          fontFamily: 'var(--font-display)',
+                          color: 'var(--text)',
+                        }}
+                      >
+                        {selectedRepo.name}
+                      </h2>
+                      {selectedRepo.scope && (
+                        <p className="text-xs mt-1 font-mono" style={{ color: 'var(--text-muted)' }}>
+                          {selectedRepo.scope}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div
+                        className="rounded-xl p-3 border"
+                        style={{
+                          backgroundColor: 'var(--surface-raised)',
+                          borderColor: 'var(--border)',
+                        }}
+                      >
+                        <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                          Decisions
+                        </span>
+                        <div className="mt-1 text-2xl font-bold tabular-nums" style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}>
+                          {selectedRepo.counts.decisions}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-xl p-3 border"
+                        style={{
+                          backgroundColor: 'var(--surface-raised)',
+                          borderColor: 'var(--border)',
+                        }}
+                      >
+                        <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                          Entities
+                        </span>
+                        <div className="mt-1 text-2xl font-bold tabular-nums" style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}>
+                          {selectedRepo.counts.entities}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-xl p-3 border"
+                        style={{
+                          backgroundColor: 'var(--surface-raised)',
+                          borderColor: 'var(--border)',
+                        }}
+                      >
+                        <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                          Pull Requests
+                        </span>
+                        <div className="mt-1 text-2xl font-bold tabular-nums" style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}>
+                          {selectedRepo.counts.pull_requests}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-xl p-3 border"
+                        style={{
+                          backgroundColor: 'var(--surface-raised)',
+                          borderColor: 'var(--border)',
+                        }}
+                      >
+                        <span className="font-mono text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                          Commits
+                        </span>
+                        <div className="mt-1 text-2xl font-bold tabular-nums" style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}>
+                          {selectedRepo.counts.commits}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-8 text-center space-y-2">
+                    <p
+                      className="text-lg font-normal"
+                      style={{
+                        fontFamily: 'var(--font-serif)',
+                        fontStyle: 'italic',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      Select a repository to inspect its verified decision record.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Dossier Footer Action */}
+              <div
+                className="flex items-center justify-between gap-3 px-6 py-3.5 border-t"
+                style={{
+                  borderColor: 'var(--border)',
+                  backgroundColor: 'var(--surface-lowest)',
+                }}
+              >
+                <span className="font-mono text-[10px] truncate" style={{ color: 'var(--text-subtle)' }}>
+                  {selectedRepo ? selectedRepo.full_name ?? selectedRepo.name : 'No target selected'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigateToWorkspace?.(
+                      activeSummary ? `Why was this decided: ${activeSummary}` : undefined,
+                    )
+                  }
+                  className="shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold transition-opacity hover:opacity-80 cursor-pointer"
+                  style={{ color: 'var(--primary)' }}
+                >
+                  <span>Inspect in Workbench</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-              );
-            })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Floating Repository Details Dialog (preserved contract) ── */}
+        {openPanelRepo && panelPos && (
+          <div
+            ref={panelRef}
+            id="cw-repo-panel"
+            className="cw-repo-panel"
+            role="dialog"
+            aria-modal="false"
+            aria-labelledby="cw-repo-panel-title"
+            tabIndex={-1}
+            style={
+              {
+                '--cw-panel-left': `${panelPos.left}px`,
+                '--cw-panel-top': `${panelPos.top}px`,
+                zIndex: 70,
+                width: PANEL_WIDTH,
+                backgroundColor: 'var(--surface-glass)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text)',
+                boxShadow: '0 28px 68px rgba(0, 0, 0, 0.36)',
+                backdropFilter: 'blur(22px)',
+                WebkitBackdropFilter: 'blur(22px)',
+              } as React.CSSProperties
+            }
+          >
+            <button
+              type="button"
+              className="cw-panel-close"
+              aria-label={`Close details for ${openPanelRepo.name}`}
+              onClick={() => closePanel(true)}
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            <p className="cw-panel-eyebrow" style={{ color: 'var(--text-subtle)' }}>
+              <GitBranch className="h-3 w-3" style={{ color: 'var(--primary)' }} aria-hidden="true" />
+              <span>Repository</span>
+              {openPanelRepo.fixture && (
+                <span
+                  className="cw-panel-fixture"
+                  style={{
+                    borderColor: 'var(--amber-border, var(--border))',
+                    backgroundColor: 'var(--amber-soft, transparent)',
+                    color: 'var(--amber)',
+                  }}
+                >
+                  fixture
+                </span>
+              )}
+            </p>
+
+            <h2
+              className="cw-panel-title"
+              id="cw-repo-panel-title"
+              style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}
+            >
+              {openPanelRepo.name}
+            </h2>
+
+            <dl className="cw-panel-meta">
+              {panelOwner && (
+                <>
+                  <dt style={{ color: 'var(--text-subtle)' }}>Owner</dt>
+                  <dd style={{ color: 'var(--text)' }}>{panelOwner}</dd>
+                </>
+              )}
+              {panelBranch && (
+                <>
+                  <dt style={{ color: 'var(--text-subtle)' }}>Branch</dt>
+                  <dd>
+                    <span style={{ color: 'var(--primary)' }}>{panelBranch}</span>
+                  </dd>
+                </>
+              )}
+              <dt style={{ color: 'var(--text-subtle)' }}>URL</dt>
+              <dd>
+                <a
+                  className="cw-panel-url"
+                  href={openPanelRepo.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  style={{ color: 'var(--secondary)' }}
+                >
+                  <span>{openPanelRepo.url.replace(/^https?:\/\//, '')}</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </dd>
+            </dl>
+
+            <div
+              className="grid grid-cols-2 gap-2 mt-4 pt-3.5 border-t"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div
+                className="rounded-lg px-2.5 py-2 border"
+                style={{ backgroundColor: 'var(--surface-lowest)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                  <ShieldCheck className="w-3 h-3" style={{ color: 'var(--secondary)' }} aria-hidden="true" />
+                  <span>Decisions</span>
+                </div>
+                <div className="mt-1 text-sm font-mono font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                  {openPanelRepo.counts.decisions}
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg px-2.5 py-2 border"
+                style={{ backgroundColor: 'var(--surface-lowest)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                  <FileCode className="w-3 h-3" style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                  <span>Entities</span>
+                </div>
+                <div className="mt-1 text-sm font-mono font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                  {openPanelRepo.counts.entities}
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg px-2.5 py-2 border"
+                style={{ backgroundColor: 'var(--surface-lowest)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                  <GitPullRequest className="w-3 h-3" style={{ color: 'var(--secondary)' }} aria-hidden="true" />
+                  <span>PRs</span>
+                </div>
+                <div className="mt-1 text-sm font-mono font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                  {openPanelRepo.counts.pull_requests}
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg px-2.5 py-2 border"
+                style={{ backgroundColor: 'var(--surface-lowest)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider" style={{ color: 'var(--text-subtle)' }}>
+                  <GitCommit className="w-3 h-3" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                  <span>Commits</span>
+                </div>
+                <div className="mt-1 text-sm font-mono font-semibold tabular-nums" style={{ color: 'var(--text)' }}>
+                  {openPanelRepo.counts.commits}
+                </div>
+              </div>
+            </div>
+
+            {(openPanelRepo.sources_analyzed != null || panelRebuilt) && (
+              <p className="cw-panel-note" style={{ color: 'var(--text-subtle)' }}>
+                {openPanelRepo.sources_analyzed != null && (
+                  <span>{openPanelRepo.sources_analyzed} sources analyzed</span>
+                )}
+                {panelRebuilt && <span>Last graph rebuild: {panelRebuilt}</span>}
+              </p>
+            )}
+
+            <div className="cw-panel-actions flex-col gap-2">
+              {selectedRepoId === openPanelRepo.id ? (
+                <>
+                  <span
+                    className="cw-panel-selected"
+                    style={{
+                      borderColor: 'var(--secondary)',
+                      backgroundColor: 'var(--secondary-soft, rgba(58, 209, 197, 0.1))',
+                      color: 'var(--secondary)',
+                    }}
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    Current repository
+                  </span>
+                  {onNavigateToWorkspace && (
+                    <button
+                      type="button"
+                      onClick={handleInvestigateRepo}
+                      className="inline-flex items-center justify-center gap-2 w-full px-3 py-2 rounded-lg text-xs font-semibold border transition-opacity hover:opacity-90 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--primary)',
+                        borderColor: 'var(--primary)',
+                        color: 'var(--accent-contrast)',
+                      }}
+                    >
+                      Investigate repository
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="cw-panel-switch"
+                  onClick={handleSwitch}
+                  style={{
+                    backgroundColor: 'var(--primary)',
+                    borderColor: 'var(--primary)',
+                    color: 'var(--accent-contrast)',
+                  }}
+                >
+                  Switch to repository
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="cw-hero-content">
-        <div className="cw-eyebrow">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-            <circle cx="3" cy="6" r="1.6" fill="#B9915E" />
-            <circle cx="9" cy="6" r="1.6" fill="#757F6C" />
-            <path d="M4.6 6h2.8" stroke="#8C806F" strokeWidth="1" />
-          </svg>
-          <span>Code Archeology &amp; Temporal Decision Provenance</span>
-        </div>
-
-        <div className="cw-hero-mark flex items-center justify-center">Cw.</div>
-
-        <h1 className="cw-hero-title">
-          Code<span className="cw-why">Why</span>
-        </h1>
-
-        <p className="cw-tagline">
-          Every line has a history. Find the reasoning, not just the code.
-        </p>
-
-        <button
-          type="button"
-          onClick={() => onNavigateToWorkspace?.()}
-          className="cw-cta"
-        >
-          <span>Start investigation</span>
-          <ArrowRight className="h-4 w-4 cw-arrow" />
-        </button>
-      </div>
-
-      {openPanelRepo && panelPos && (
-        <div
-          ref={panelRef}
-          id="cw-repo-panel"
-          className="cw-repo-panel"
-          role="dialog"
-          aria-modal="false"
-          aria-labelledby="cw-repo-panel-title"
-          tabIndex={-1}
-          style={
-            {
-              '--cw-panel-left': `${panelPos.left}px`,
-              '--cw-panel-top': `${panelPos.top}px`,
-            } as React.CSSProperties
-          }
-        >
-          <button
-            type="button"
-            className="cw-panel-close"
-            aria-label={`Close details for ${openPanelRepo.name}`}
-            onClick={() => closePanel(true)}
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-
-          <p className="cw-panel-eyebrow">
-            <GitBranch className="h-3 w-3" aria-hidden="true" />
-            <span>Repository</span>
-            {openPanelRepo.fixture && <span className="cw-panel-fixture">fixture</span>}
-          </p>
-
-          <h2 className="cw-panel-title" id="cw-repo-panel-title">
-            {openPanelRepo.name}
-          </h2>
-
-          <dl className="cw-panel-meta">
-            {panelOwner && (
-              <>
-                <dt>Owner</dt>
-                <dd>{panelOwner}</dd>
-              </>
-            )}
-            {panelBranch && (
-              <>
-                <dt>Branch</dt>
-                <dd>{panelBranch}</dd>
-              </>
-            )}
-            <dt>URL</dt>
-            <dd>
-              <a
-                className="cw-panel-url"
-                href={openPanelRepo.url}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                <span>{openPanelRepo.url.replace(/^https?:\/\//, '')}</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            </dd>
-          </dl>
-
-          <div className="cw-panel-counts">
-            <span>
-              <strong>{openPanelRepo.counts.decisions}</strong> decisions
-            </span>
-            <span>
-              <strong>{openPanelRepo.counts.entities}</strong> entities
-            </span>
-            <span>
-              <strong>{openPanelRepo.counts.pull_requests}</strong> PRs
-            </span>
-            <span>
-              <strong>{openPanelRepo.counts.commits}</strong> commits
-            </span>
-          </div>
-
-          {(openPanelRepo.sources_analyzed != null || panelRebuilt) && (
-            <p className="cw-panel-note">
-              {openPanelRepo.sources_analyzed != null && (
-                <span>{openPanelRepo.sources_analyzed} sources analyzed</span>
-              )}
-              {panelRebuilt && <span>Last graph rebuild: {panelRebuilt}</span>}
-            </p>
-          )}
-
-          <div className="cw-panel-actions">
-            {selectedRepoId === openPanelRepo.id ? (
-              <span className="cw-panel-selected">
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                Current repository
-              </span>
-            ) : (
-              <button type="button" className="cw-panel-switch" onClick={handleSwitch}>
-                Switch to repository
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
+      {/* ── Below-the-Fold 3-Act Editorial Scroll Story ───────────── */}
+      <ArcheologyWorkflow />
+      <PillarsSection />
+    </div>
   );
 };

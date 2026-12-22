@@ -1,169 +1,214 @@
 import React from 'react';
-import { 
-  Quote, 
-  History, 
-  ShieldCheck, 
-  GitBranch, 
-  Layers,
-  CheckCircle2,
-  XCircle,
-} from 'lucide-react';
+import { CheckCircle2, GitBranch, History, Quote, ShieldCheck, XCircle } from 'lucide-react';
+
+interface ContrastRow {
+  tag: string;
+  title: string;
+  summary: string;
+  guessing: string;
+  proof: string;
+  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+}
+
+const CONTRAST_ROWS: ContrastRow[] = [
+  {
+    tag: '01 · RATIONALE',
+    title: 'Excavate "Why", not just "Who"',
+    summary:
+      'Git blame names the author and timestamp but erases the trade-off. CodeWhy surfaces original pull request debates and architectural constraints.',
+    guessing: 'git blame: author=alice date=2023-04-12 commit=8f9a2',
+    proof: 'Verbatim PR debate: explicit None check preserves port 0 across HTTP/2 authority.',
+    icon: History,
+  },
+  {
+    tag: '02 · INTEGRITY',
+    title: 'Character-Verified Quote Gate',
+    summary:
+      'Every cited quote is matched character-for-character against original PR threads, reviews, and documents before it can enter an answer.',
+    guessing: 'Generic AI: "Configured for high-throughput concurrency…" (Unverified)',
+    proof: 'Exact substring match verified against recorded PR review artifact.',
+    icon: Quote,
+  },
+  {
+    tag: '03 · LINEAGE',
+    title: 'Reversals & Supersession Tracking',
+    summary:
+      'Decisions evolve. CodeWhy tracks which rulings were superseded, reverted, or reaffirmed so obsolete assumptions never masquerade as current truth.',
+    guessing: 'Static search: Surfaces a reverted 2021 commit as active guidance.',
+    proof: 'Temporal state machine marks superseded decisions and links the successor.',
+    icon: GitBranch,
+  },
+  {
+    tag: '04 · HONESTY',
+    title: 'Principled 4-Gate Refusal',
+    summary:
+      'When history was never recorded or evidence conflicts, CodeWhy refuses explicitly with exact reason codes instead of inventing plausible fiction.',
+    guessing: 'Naive RAG: Speculative low-confidence prose to avoid saying "unknown".',
+    proof: 'Explicit refusal ("no_decision_path") with auditable evidence gaps.',
+    icon: ShieldCheck,
+  },
+];
 
 export const PillarsSection: React.FC = () => {
-  const pillars = [
-    {
-      icon: History,
-      color: 'violet',
-      badgeClass: 'badge-violet',
-      borderClass: 'stat-card-violet',
-      tag: 'BEYOND GIT BLAME',
-      title: 'Excavate "Why", Not Just "Who"',
-      description:
-        'Traditional git blame tells you who modified a line and when, but leaves the rationale completely invisible. CodeWhy unearths original pull request debates, architecture decision records (ADRs), and architectural trade-offs.',
-      contrast: {
-        gitBlame: 'git blame: author=alice date=2023-04-12 commit=8f9a2',
-        codeWhy: 'CodeWhy: "Preserve explicit port 0 in connection_from_url and HTTP/2 authority by using explicit None check..."',
-      },
-    },
-    {
-      icon: Quote,
-      color: 'emerald',
-      badgeClass: 'badge-emerald',
-      borderClass: 'stat-card-emerald',
-      tag: 'ZERO HALLUCINATIONS',
-      title: 'Verbatim Quote Verification',
-      description:
-        'Generic models invent plausible-sounding justifications for legacy patterns. CodeWhy strictly validates every quote character-by-character against original PR threads, commits, and review comments before citing it.',
-      contrast: {
-        gitBlame: 'Generic AI: "Configured for high-throughput concurrency..." (Unverified assumption)',
-        codeWhy: 'CodeWhy: Exact character-verified quote linked directly to PR #3456.',
-      },
-    },
-    {
-      icon: GitBranch,
-      color: 'amber',
-      badgeClass: 'badge-amber',
-      borderClass: 'stat-card-amber',
-      tag: 'TEMPORAL STATE MACHINE',
-      title: 'Reversals & Supersession Tracking',
-      description:
-        'Software evolves. CodeWhy understands the timeline of changes: when an old decision was superseded, reverted, or revived through multi-hop Git lineage so you never rely on obsolete assumptions.',
-      contrast: {
-        gitBlame: 'Static search: Shows outdated commit from 2021 as active truth.',
-        codeWhy: 'CodeWhy: Marks decision as SUPERSEDED by PR #3466 (reverting PR #3456).',
-      },
-    },
-    {
-      icon: ShieldCheck,
-      color: 'rose',
-      badgeClass: 'badge-rose',
-      borderClass: 'stat-card-rose',
-      tag: 'PRINCIPLED REFUSAL',
-      title: '4-Gate Refusal Pipeline',
-      description:
-        'If historical reasoning was never recorded or evidence is contradictory, CodeWhy refuses honestly through automated verification gates rather than fabricating speculative explanations.',
-      contrast: {
-        gitBlame: 'Naive RAG: Gives speculative low-confidence answer to avoid refusal.',
-        codeWhy: 'CodeWhy: Refusal code "no_decision_path" with verified historical evidence gaps.',
-      },
-    },
-  ];
-
   return (
     <section
-      className="py-16 px-4 sm:px-6 lg:px-8 border-b"
+      aria-label="Verified proof versus guessing"
+      className="relative py-20 lg:py-24 px-5 sm:px-8 lg:px-12 border-t"
       style={{
-        backgroundColor: 'var(--canvas)',
         borderColor: 'var(--border)',
+        background: 'transparent',
       }}
     >
       <div className="max-w-6xl mx-auto">
-        
-        {/* Section Header */}
-        <div className="text-center max-w-2xl mx-auto mb-12">
-          <div
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-medium mb-3 border"
+        {/* Editorial Poster Header */}
+        <div className="text-center max-w-3xl mx-auto mb-14">
+          <p
+            className="font-mono text-[10px] uppercase tracking-[0.22em] mb-3"
+            style={{ color: 'var(--secondary)' }}
+          >
+            Architectural Principles · Evidence Standard
+          </p>
+          <h2
+            className="text-4xl sm:text-5xl lg:text-6xl font-bold tracking-[-0.035em] leading-[1.02]"
             style={{
-              backgroundColor: 'var(--surface-raised)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-muted)',
+              fontFamily: 'var(--font-display)',
+              color: 'var(--text)',
             }}
           >
-            <Layers className="w-3.5 h-3.5 text-violet-500" />
-            <span>ARCHITECTURAL PRINCIPLES</span>
-          </div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight font-sans" style={{ color: 'var(--text)' }}>
-            Why Code Archeology Matters
+            Proof over{' '}
+            <em
+              className="font-normal"
+              style={{
+                fontFamily: 'var(--font-serif)',
+                fontStyle: 'italic',
+                color: 'var(--primary)',
+              }}
+            >
+              plausibility.
+            </em>
           </h2>
-          <p className="mt-3 text-sm sm:text-base leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            Engineering teams lose institutional memory as people rotate. CodeWhy turns Git repository archives into permanent, decision-level knowledge.
+          <p
+            className="mt-4 text-sm sm:text-base leading-relaxed max-w-xl mx-auto"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            Teams lose institutional memory as engineers rotate. CodeWhy turns raw Git archives into a permanent, auditable record of why your system looks the way it does.
           </p>
         </div>
 
-        {/* Pillars Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {pillars.map((pillar, idx) => {
-            const Icon = pillar.icon;
+        {/* Specimen Contrast Ledger */}
+        <div
+          className="border rounded-2xl overflow-hidden"
+          style={{
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-glass)',
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
+          }}
+        >
+          {/* Ledger Column Headers (desktop) */}
+          <div
+            className="hidden lg:grid lg:grid-cols-12 gap-6 px-8 py-3.5 border-b font-mono text-[10px] uppercase tracking-[0.18em]"
+            style={{
+              borderColor: 'var(--border)',
+              backgroundColor: 'var(--surface-lowest)',
+              color: 'var(--text-subtle)',
+            }}
+          >
+            <div className="col-span-5">Principle</div>
+            <div className="col-span-3" style={{ color: 'var(--rose)' }}>
+              Without CodeWhy · Guesswork
+            </div>
+            <div className="col-span-4" style={{ color: 'var(--secondary)' }}>
+              With CodeWhy · Verified Proof
+            </div>
+          </div>
+
+          {CONTRAST_ROWS.map((row, idx) => {
+            const Icon = row.icon;
             return (
               <div
-                key={idx}
-                className={`card-3d ${pillar.borderClass} rounded-xl p-6 border flex flex-col justify-between`}
+                key={row.tag}
+                className={`group grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 px-6 sm:px-8 py-7 items-center transition-colors duration-200 ${
+                  idx < CONTRAST_ROWS.length - 1 ? 'border-b' : ''
+                }`}
                 style={{
-                  backgroundColor: 'var(--surface)',
                   borderColor: 'var(--border)',
                 }}
               >
-                <div>
-                  <div className="flex items-center justify-between mb-3.5">
-                    <span className={`text-[10px] font-mono tracking-wider font-semibold px-2 py-0.5 rounded-md ${pillar.badgeClass}`}>
-                      {pillar.tag}
-                    </span>
-                    <div
-                      className="p-2 rounded-lg"
+                {/* Principle */}
+                <div className="lg:col-span-5 flex items-start gap-4">
+                  <div
+                    className="p-2.5 rounded-xl border shrink-0 mt-0.5"
+                    style={{
+                      backgroundColor: 'var(--surface-raised)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--primary)',
+                    }}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p
+                      className="font-mono text-[10px] tracking-[0.16em] uppercase mb-1"
+                      style={{ color: 'var(--text-subtle)' }}
+                    >
+                      {row.tag}
+                    </p>
+                    <h3
+                      className="text-lg font-bold tracking-[-0.02em] leading-snug mb-1"
                       style={{
-                        backgroundColor: 'var(--surface-raised)',
-                        color:
-                          pillar.color === 'violet' ? 'var(--violet)' :
-                          pillar.color === 'emerald' ? 'var(--emerald)' :
-                          pillar.color === 'amber' ? 'var(--amber)' : 'var(--rose)',
+                        fontFamily: 'var(--font-display)',
+                        color: 'var(--text)',
                       }}
                     >
-                      <Icon className="w-4 h-4" />
-                    </div>
+                      {row.title}
+                    </h3>
+                    <p
+                      className="text-xs sm:text-[13px] leading-relaxed"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {row.summary}
+                    </p>
                   </div>
-
-                  <h3 className="text-lg font-bold font-sans mb-2" style={{ color: 'var(--text)' }}>
-                    {pillar.title}
-                  </h3>
-
-                  <p className="text-xs sm:text-sm leading-relaxed mb-4" style={{ color: 'var(--text-muted)' }}>
-                    {pillar.description}
-                  </p>
                 </div>
 
-                {/* Contrast Callout */}
+                {/* Unverified Guess */}
                 <div
-                  className="rounded-lg p-3 text-xs font-mono border space-y-2"
+                  className="lg:col-span-3 rounded-xl px-3.5 py-3 border text-xs font-mono leading-relaxed flex items-start gap-2.5"
                   style={{
-                    backgroundColor: 'var(--surface-raised)',
-                    borderColor: 'var(--border)',
+                    backgroundColor: 'var(--surface-lowest)',
+                    borderColor: 'var(--border-subtle, var(--border))',
+                    color: 'var(--text-subtle)',
                   }}
                 >
-                  <div className="flex items-start gap-2 text-rose-500/90 dark:text-rose-400">
-                    <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span className="line-through opacity-75">{pillar.contrast.gitBlame}</span>
-                  </div>
-                  <div className="flex items-start gap-2 text-emerald-600 dark:text-emerald-400 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>{pillar.contrast.codeWhy}</span>
-                  </div>
+                  <XCircle
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-85"
+                    style={{ color: 'var(--rose)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="line-through opacity-80">{row.guessing}</span>
                 </div>
 
+                {/* Verified Proof */}
+                <div
+                  className="lg:col-span-4 rounded-xl px-4 py-3 border-l-2 text-xs font-mono leading-relaxed flex items-start gap-2.5"
+                  style={{
+                    backgroundColor: 'var(--secondary-soft, rgba(58, 209, 197, 0.08))',
+                    borderColor: 'var(--secondary)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                    style={{ color: 'var(--secondary)' }}
+                    aria-hidden="true"
+                  />
+                  <span>{row.proof}</span>
+                </div>
               </div>
             );
           })}
         </div>
-
       </div>
     </section>
   );

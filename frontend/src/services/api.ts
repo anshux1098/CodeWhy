@@ -316,7 +316,7 @@ export async function fetchRepositoryGraphResult(
 export interface IngestJobStatus {
   job_id: string;
   repo: string;
-  status: 'queued' | 'cloning' | 'fetching' | 'extracting' | 'building_graph' | 'done' | 'failed';
+  status: 'queued' | 'cloning' | 'fetching' | 'extracting' | 'indexing' | 'building_graph' | 'done' | 'failed';
   phase: string | null;
   progress_pct: number;
   started_at: string;
@@ -620,11 +620,49 @@ export async function previewLiveExtraction(
   const res = await fetch('/api/v1/extract/preview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ text, title, source_type: 'pr' }),
+    body: JSON.stringify({ body: text, title, source_type: 'pull_request' }),
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  // Normalize backend /extract/preview shape into LiveExtractionPreviewResponse.
+  if (typeof data.status === 'string' && 'injection_flagged' in data) {
+    return data as LiveExtractionPreviewResponse;
+  }
+  const firstDecision = Array.isArray(data.decisions) ? data.decisions[0] : null;
+  const verifiedQuotes = Array.isArray(data.decisions)
+    ? data.decisions.flatMap((d: { evidence?: Array<{ quote: string; quote_verified?: boolean; claim?: string }> }) =>
+        (d.evidence ?? [])
+          .filter((ev) => ev.quote_verified !== false)
+          .map((ev) => ({ quote: ev.quote, verified: true, classification: ev.claim })),
+      )
+    : [];
+  const rejectedQuotes = Array.isArray(data.rejected_quotes)
+    ? data.rejected_quotes.map((rq: string | { quote?: string; reason?: string }) =>
+        typeof rq === 'string'
+          ? { quote: rq, reason: 'Failed verbatim quote verification' }
+          : { quote: rq.quote ?? '', reason: rq.reason ?? 'Failed verbatim quote verification' },
+      )
+    : [];
+  const injectionFlagged = Boolean(data.injection_detected);
+  return {
+    status: injectionFlagged ? 'blocked_injection' : data.schema_error ? 'schema_rejected' : firstDecision ? 'verified' : 'no_decision',
+    injection_flagged: injectionFlagged,
+    injection_reasons: injectionFlagged
+      ? ['Prompt-injection pattern detected by extraction guardrail']
+      : data.schema_error
+      ? [String(data.schema_error)]
+      : [],
+    decision: firstDecision
+      ? {
+          summary: firstDecision.summary,
+          rationale: firstDecision.rationale,
+          constraint_rule: firstDecision.decision_type ?? null,
+        }
+      : null,
+    verified_quotes: verifiedQuotes,
+    rejected_quotes: rejectedQuotes,
+  };
 }
 
 export interface RepositoryCypherSummaryResponse {

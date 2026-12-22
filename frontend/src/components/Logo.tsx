@@ -13,174 +13,84 @@ export const Logo: React.FC<LogoProps> = ({
   showText = true,
   showTagline = true,
   className = '',
-  variant = 'default',
 }) => {
   const sizeMap = {
-    sm: { icon: 28, text: 16, sub: 8, rx: 7 },
-    md: { icon: 38, text: 20, sub: 9.5, rx: 10 },
-    lg: { icon: 52, text: 28, sub: 11, rx: 14 },
-    xl: { icon: 68, text: 36, sub: 13, rx: 18 },
+    sm: { box: 26, mark: 11, text: 16, sub: 8, dot: 5, rx: 6 },
+    md: { box: 32, mark: 12.5, text: 19, sub: 8.5, dot: 5.5, rx: 7 },
+    lg: { box: 44, mark: 17, text: 27, sub: 10, dot: 7, rx: 10 },
+    xl: { box: 56, mark: 21, text: 35, sub: 11.5, dot: 8.5, rx: 12 },
   };
-  const { icon, text, sub, rx } = sizeMap[size];
-
-  if (variant === 'landing') {
-    return (
-      <div className={`flex items-center gap-3 select-none ${className}`}>
-        {/* CW Squircle Emblem Mark */}
-        <div
-          className="relative shrink-0 flex items-center justify-center rounded-lg font-bold transition-transform hover:scale-[1.03]"
-          style={{
-            width: icon,
-            height: icon,
-            fontSize: Math.max(10, Math.round(text * 0.65)),
-            backgroundImage: 'linear-gradient(180deg, #2E284A 0%, #1C182D 100%)',
-            border: '1px solid rgba(144, 103, 198, 0.65)',
-            color: '#F7ECE1',
-            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35), 0 0 12px rgba(144, 103, 198, 0.22)',
-          }}
-        >
-          Cw.
-        </div>
-
-        {/* Typography: Project Name + Tagline */}
-        {showText && (
-          <div className="flex flex-col justify-center leading-none">
-            <div
-              className="flex items-baseline tracking-tight font-extrabold"
-              style={{
-                fontFamily: "'Inter', sans-serif",
-                fontSize: text,
-                letterSpacing: '-0.04em',
-                lineHeight: 1.1,
-              }}
-            >
-              <span style={{ color: '#F7ECE1' }}>Code</span>
-              <span style={{ color: '#9067C6' }}>Why</span>
-            </div>
-            {showTagline && (
-              <span
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontSize: sub,
-                  fontWeight: 600,
-                  color: '#CAC4CE',
-                  marginTop: '3px',
-                  letterSpacing: '0.04em',
-                  lineHeight: 1,
-                  textTransform: 'uppercase',
-                }}
-              >
-                Decision Intelligence
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
+  const { box, mark, text, sub, dot, rx } = sizeMap[size];
 
   return (
-    <div className={`flex items-center gap-3 select-none ${className}`}>
-      {/* CW Squircle Emblem Mark */}
+    <div className={`flex items-center gap-2.5 select-none ${className}`}>
+      {/* Typographic Stamp Mark */}
       <div
-        className="relative shrink-0 flex items-center justify-center rounded-xl transition-transform hover:scale-[1.03]"
+        className="relative shrink-0 flex items-center justify-center font-bold transition-transform duration-150 hover:-translate-y-[1px]"
         style={{
-          width: icon,
-          height: icon,
-          boxShadow: '0 4px 14px rgba(240, 68, 43, 0.22), 0 1px 3px rgba(0,0,0,0.08)',
+          width: box,
+          height: box,
+          borderRadius: rx,
+          backgroundColor: 'var(--surface)',
+          border: '1px solid var(--border-strong)',
+          color: 'var(--text)',
+          fontFamily: 'var(--font-display)',
+          fontSize: mark,
+          letterSpacing: '-0.05em',
+          boxShadow: 'var(--shadow-card)',
         }}
+        aria-hidden="true"
       >
-        <svg
-          role="img"
-          aria-label="CodeWhy logo"
-          width={icon}
-          height={icon}
-          viewBox="0 0 48 48"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <defs>
-            <linearGradient id="cw-logo-c" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#ff7957" />
-              <stop offset="100%" stopColor="#f0442b" />
-            </linearGradient>
-            <linearGradient id="cw-logo-w" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#ff6b6b" />
-              <stop offset="100%" stopColor="#dc2626" />
-            </linearGradient>
-          </defs>
-
-          {/* Squircle Background Container */}
-          <rect x="1.5" y="1.5" width="45" height="45" rx={rx} fill="#111114" />
-          <rect
-            x="1.5"
-            y="1.5"
-            width="45"
-            height="45"
-            rx={rx}
-            stroke="#3b2528"
-            strokeWidth="1.2"
-            strokeOpacity="1"
-          />
-
-          {/* Stylized 'C' */}
-          <path
-            d="M20 16.5C18.8 15.2 16.9 14.5 15 14.5C10.8 14.5 7.5 18 7.5 24C7.5 30 10.8 33.5 15 33.5C17.2 33.5 19.1 32.5 20.2 31"
-            stroke="url(#cw-logo-c)"
-            strokeWidth="3.6"
-            strokeLinecap="round"
-          />
-
-          {/* Stylized 'W' */}
-          <path
-            d="M23.5 19L27 32L30.5 23L34 32L37.5 19"
-            stroke="url(#cw-logo-w)"
-            strokeWidth="3.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-
-          {/* Floating Insight Dots */}
-          <circle cx="30.5" cy="14" r="2.2" fill="#ef4444" />
-          <circle cx="37.5" cy="34" r="1.5" fill="#fca5a5" />
-        </svg>
+        <span>Cw</span>
+        <span
+          className="absolute rounded-full"
+          style={{
+            width: dot,
+            height: dot,
+            right: Math.max(3, Math.round(box * 0.14)),
+            bottom: Math.max(3, Math.round(box * 0.16)),
+            backgroundColor: 'var(--primary)',
+          }}
+        />
       </div>
 
-      {/* Typography: Project Name + Tagline */}
+      {/* Wordmark: Space Grotesk + Instrument Serif italic */}
       {showText && (
-        <div className="flex flex-col justify-center">
+        <div className="flex flex-col justify-center leading-none text-left">
           <div
-            className="flex items-baseline tracking-tight font-extrabold"
+            className="flex items-baseline"
             style={{
-              fontFamily: "'Manrope', sans-serif",
+              fontFamily: 'var(--font-display)',
               fontSize: text,
+              fontWeight: 700,
               letterSpacing: '-0.04em',
-              lineHeight: 1.1,
+              lineHeight: 1.02,
             }}
           >
             <span style={{ color: 'var(--text)' }}>Code</span>
             <span
-              className="bg-clip-text text-transparent"
               style={{
-                backgroundImage: 'linear-gradient(135deg, #FF6B4A 0%, #F0442B 60%, #D8321B 100%)',
+                fontFamily: 'var(--font-serif)',
+                fontStyle: 'italic',
+                fontWeight: 400,
+                letterSpacing: '-0.01em',
+                color: 'var(--primary)',
+                fontSize: '1.14em',
+                marginLeft: '1px',
               }}
             >
               Why
             </span>
-            <span
-              className="inline-block w-1.5 h-1.5 rounded-full ml-0.5 mb-0.5"
-              style={{ backgroundColor: '#F0442B' }}
-            />
           </div>
           {showTagline && (
             <span
               style={{
-                fontFamily: "'Manrope', sans-serif",
+                fontFamily: 'var(--font-mono)',
                 fontSize: sub,
-                fontWeight: 600,
+                fontWeight: 500,
                 color: 'var(--text-subtle)',
                 marginTop: '3px',
-                letterSpacing: '0.04em',
+                letterSpacing: '0.16em',
                 lineHeight: 1,
                 textTransform: 'uppercase',
               }}

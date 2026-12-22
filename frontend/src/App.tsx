@@ -1,9 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { AlertTriangle, FlaskConical, RefreshCw, X, ServerOff } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { Sidebar, type AppTab } from './components/Sidebar';
 import { Hero } from './components/Hero';
 import { Footer } from './components/Footer';
+import { Logo } from './components/Logo';
+import { StrataBackdrop } from './components/StrataBackdrop';
+import { CommandPalette } from './components/CommandPalette';
 import { RepositorySelectorModal } from './components/RepositorySelectorModal';
+import { useTheme } from './lib/theme';
 import { IntelligenceWorkspace } from './components/IntelligenceWorkspace';
 import { DecisionHistoryView } from './components/DecisionHistoryView';
 import { RepositoryStatusView } from './components/RepositoryStatusView';
@@ -13,18 +18,85 @@ import { McpServerView } from './components/McpServerView';
 import type { Repository, QuestionContext, AskResponse } from './types';
 import { fetchRepositories, fetchHealth } from './services/api';
 
+const PAGE_CLASS_BY_TAB: Record<AppTab, string> = {
+  home: 'cw-landing',
+  workspace: 'cw-investigate-page',
+  decisions: 'cw-decisions-page',
+  file: 'cw-file-page',
+  status: 'cw-status-page',
+  graph: 'cw-graph-page',
+  mcp: 'cw-mcp-page',
+};
+
+function repoPathForTab(tab: AppTab, repoId: string): string {
+  const encoded = encodeURIComponent(repoId);
+  switch (tab) {
+    case 'decisions':
+      return `/r/${encoded}/decisions`;
+    case 'status':
+      return `/r/${encoded}/status`;
+    case 'graph':
+      return `/r/${encoded}/graph`;
+    case 'file':
+      return `/r/${encoded}/file`;
+    case 'mcp':
+      return `/r/${encoded}/mcp`;
+    case 'workspace':
+    default:
+      return `/r/${encoded}`;
+  }
+}
+
+function makeStubRepo(repoId: string): Repository {
+  return {
+    id: repoId,
+    name: repoId,
+    url: `https://github.com/${repoId}`,
+    counts: { decisions: 0, entities: 0, pull_requests: 0, commits: 0 },
+    fixture: false,
+  };
+}
+
 export function App() {
+  const { theme, toggleTheme } = useTheme();
   const [currentTab, setCurrentTab] = useState<AppTab>('home');
   const [repositories, setRepositories] = useState<Repository[]>([]);
+  const repositoriesRef = useRef<Repository[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
+  const selectedRepoRef = useRef<Repository | null>(null);
+
+  useEffect(() => {
+    repositoriesRef.current = repositories;
+  }, [repositories]);
+
+  useEffect(() => {
+    selectedRepoRef.current = selectedRepo;
+  }, [selectedRepo]);
   const [repoLoadError, setRepoLoadError] = useState<string | null>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [healthDataSource, setHealthDataSource] = useState<string | null>(null);
+  const [dismissedDataSourceBanner, setDismissedDataSourceBanner] = useState(false);
+  const [dismissedFixtureRepoId, setDismissedFixtureRepoId] = useState<string | null>(null);
   const [questionContext, setQuestionContext] = useState<QuestionContext | null>(null);
+  const [workspaceQuestion, setWorkspaceQuestion] = useState<string | undefined>();
   const [isSelectorOpen, setIsSelectorOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     const saved = localStorage.getItem('codewhy_sidebar_open');
-    return saved === null ? true : saved === 'true';
+    return saved === 'true';
   });
+
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((prev) => {
@@ -34,183 +106,144 @@ export function App() {
     });
   }, []);
 
-  // Parse repository routes, including the file-level decision brief.
-  const parseUrlRoute = useCallback(() => {
+  // Parse repository routes, including file-level brief and MCP server view.
+  const parseUrlRoute = useCallback((): { tab: AppTab; repoId: string | null } => {
     const path = window.location.pathname;
-    if (path.startsWith('/r/')) {
-      const sub = path.slice(3);
-      if (sub.endsWith('/decisions') || sub.includes('/decisions')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/decisions\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'decisions' as const, repoId: idFromUrl };
-        }
-      }
-      if (sub.endsWith('/status') || sub.includes('/status')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/status\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'status' as const, repoId: idFromUrl };
-        }
-      }
-      if (sub.endsWith('/graph') || sub.includes('/graph')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/graph\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'graph' as const, repoId: idFromUrl };
-        }
-      }
-      if (sub.endsWith('/investigate') || sub.includes('/investigate')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/investigate\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'workspace' as const, repoId: idFromUrl };
-        }
-      }
-      if (sub.endsWith('/file')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/file\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'file' as const, repoId: idFromUrl };
-        }
-      }
-      if (sub.endsWith('/mcp')) {
-        const idFromUrl = decodeURIComponent(sub.replace(/\/mcp\/?$/, '')).replace(/\/$/, '');
-        if (idFromUrl) {
-          return { tab: 'mcp' as const, repoId: idFromUrl };
-        }
-      }
-      const idFromUrl = decodeURIComponent(sub).replace(/\/$/, '');
+    if (!path.startsWith('/r/')) {
+      return { tab: 'home', repoId: null };
+    }
+    const sub = path.slice(3);
+    const segmentMatch = sub.match(/^(.+?)\/(decisions|status|graph|investigate|file|mcp)\/?$/);
+    if (segmentMatch) {
+      const idFromUrl = decodeURIComponent(segmentMatch[1]).replace(/\/+$/, '');
+      const segment = segmentMatch[2];
       if (idFromUrl) {
-        return { tab: 'workspace' as const, repoId: idFromUrl };
+        const tab: AppTab = segment === 'investigate' ? 'workspace' : (segment as AppTab);
+        return { tab, repoId: idFromUrl };
       }
     }
-    return { tab: 'home' as const, repoId: null };
+    const idFromUrl = decodeURIComponent(sub).replace(/\/+$/, '');
+    if (idFromUrl) {
+      return { tab: 'workspace', repoId: idFromUrl };
+    }
+    return { tab: 'home', repoId: null };
   }, []);
 
   // Update URL history when switching tabs or repo
   const navigateToTab = useCallback(
-    (tab: AppTab, repo?: Repository | null) => {
+    (tab: AppTab, repo?: Repository | null, nextQuestion?: string) => {
+      if (tab === 'workspace') {
+        if (nextQuestion !== undefined) {
+          setWorkspaceQuestion(nextQuestion);
+        }
+      } else {
+        setWorkspaceQuestion(undefined);
+      }
+
       setCurrentTab(tab);
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        try {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        } catch {
+          // Ignore scrollTo errors in non-visual test environments.
+        }
+      }
       const targetRepo = repo || selectedRepo;
-      if (tab === 'decisions' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}/decisions`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'status' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}/status`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'graph' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}/graph`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'workspace' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'file' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}/file`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'mcp' && targetRepo) {
-        const newUrl = `/r/${encodeURIComponent(targetRepo.id)}/mcp`;
-        if (window.location.pathname !== newUrl) {
-          window.history.pushState(null, '', newUrl);
-        }
-      } else if (tab === 'home') {
+      if (tab === 'home') {
         if (window.location.pathname !== '/') {
           window.history.pushState(null, '', '/');
+        }
+      } else if (targetRepo) {
+        const newUrl = repoPathForTab(tab, targetRepo.id);
+        if (window.location.pathname !== newUrl) {
+          window.history.pushState(null, '', newUrl);
         }
       }
     },
     [selectedRepo]
   );
 
-  // Initial Data & Route setup
+  const applyLoadedData = useCallback(
+    (
+      repoItems: Repository[],
+      dataSource: string | undefined,
+      route: { tab: AppTab; repoId: string | null }
+    ) => {
+      if (dataSource) {
+        setHealthDataSource(dataSource);
+      }
+      if (repoItems.length > 0) {
+        setRepositories(repoItems);
+      } else {
+        setRepoLoadError('The API returned no repositories.');
+        return;
+      }
+
+      if (route.tab !== 'home' && route.repoId) {
+        const foundInLoaded = repoItems.find((r) => r.id === route.repoId);
+        setSelectedRepo(foundInLoaded ?? makeStubRepo(route.repoId));
+        setCurrentTab(route.tab);
+      } else {
+        const savedRepoId = localStorage.getItem('codewhy_selected_repo');
+        const found = savedRepoId ? repoItems.find((r) => r.id === savedRepoId) : null;
+        setSelectedRepo(found ?? repoItems[0]);
+        setCurrentTab('home');
+      }
+    },
+    []
+  );
+
+  const loadData = useCallback(async () => {
+    const route = parseUrlRoute();
+    setRepoLoadError(null);
+    setIsRetrying(true);
+    try {
+      const [repoData, healthResult] = await Promise.all([
+        fetchRepositories(),
+        fetchHealth().catch(() => ({ health: null, latencyMs: 0, isConnected: false })),
+      ]);
+      applyLoadedData(repoData.items, healthResult?.health?.data_source, route);
+    } catch {
+      setRepoLoadError('The API is not reachable. Check that the backend is running.');
+    } finally {
+      setIsRetrying(false);
+    }
+  }, [applyLoadedData, parseUrlRoute]);
+
+  // Initial Data & Route setup + popstate listener
   useEffect(() => {
+    let cancelled = false;
     const route = parseUrlRoute();
 
-    async function loadData() {
-      try {
-        const [repoData, healthResult] = await Promise.all([
-          fetchRepositories(),
-          fetchHealth().catch(() => ({ health: null, latencyMs: 0, isConnected: false })),
-        ]);
-        if (healthResult?.health?.data_source) {
-          setHealthDataSource(healthResult.health.data_source);
-        }
-        if (repoData.items.length > 0) {
-          setRepositories(repoData.items);
-        } else {
-          setRepoLoadError('The API returned no repositories.');
-          return;
-        }
-
-        // Resolve active repository based on URL or saved state
-        if ((route.tab === 'workspace' || route.tab === 'decisions' || route.tab === 'status' || route.tab === 'graph' || route.tab === 'file') && route.repoId) {
-          const foundInLoaded = repoData.items.find((r) => r.id === route.repoId);
-          if (foundInLoaded) {
-            setSelectedRepo(foundInLoaded);
-          } else {
-            // Create stub repo for ID if not yet in list
-            setSelectedRepo({
-              id: route.repoId,
-              name: route.repoId,
-              url: `https://github.com/${route.repoId}`,
-              counts: { decisions: 0, entities: 0, pull_requests: 0, commits: 0 },
-              fixture: false,
-            });
-          }
-          setCurrentTab(route.tab);
-        } else {
-          // Home page default
-          const savedRepoId = localStorage.getItem('codewhy_selected_repo');
-          const found = savedRepoId ? repoData.items.find((r) => r.id === savedRepoId) : null;
-          if (found) {
-            setSelectedRepo(found);
-          } else if (repoData.items.length > 0) {
-            setSelectedRepo(repoData.items[0]);
-          }
-          setCurrentTab('home');
-        }
-      } catch {
+    Promise.all([
+      fetchRepositories(),
+      fetchHealth().catch(() => ({ health: null, latencyMs: 0, isConnected: false })),
+    ])
+      .then(([repoData, healthResult]) => {
+        if (cancelled) return;
+        applyLoadedData(repoData.items, healthResult?.health?.data_source, route);
+      })
+      .catch(() => {
+        if (cancelled) return;
         setRepoLoadError('The API is not reachable. Check that the backend is running.');
-      }
-    }
+      });
 
-    loadData();
-
-    // Listen for browser popstate (back/forward buttons)
     const handlePopState = () => {
       const r = parseUrlRoute();
       if (r.repoId) {
-        setRepositories((currentRepos) => {
-          const matched = currentRepos.find((repo) => repo.id === r.repoId);
-          if (matched) {
-            setSelectedRepo(matched);
-          } else {
-            setSelectedRepo({
-              id: r.repoId!,
-              name: r.repoId!,
-              url: `https://github.com/${r.repoId}`,
-              counts: { decisions: 0, entities: 0, pull_requests: 0, commits: 0 },
-              fixture: false,
-            });
-          }
-          return currentRepos;
-        });
+        const matched = repositoriesRef.current.find((repo) => repo.id === r.repoId);
+        const nextRepo = matched ?? makeStubRepo(r.repoId);
+        if (selectedRepoRef.current?.id !== nextRepo.id) {
+          setQuestionContext(null);
+          setWorkspaceQuestion(undefined);
+        }
+        setSelectedRepo(nextRepo);
       }
-      if (r.tab === 'decisions' && r.repoId) {
-        setCurrentTab('decisions');
-      } else if (r.tab === 'status' && r.repoId) {
-        setCurrentTab('status');
-      } else if (r.tab === 'graph' && r.repoId) {
-        setCurrentTab('graph');
-      } else if (r.tab === 'workspace' && r.repoId) {
-        setCurrentTab('workspace');
-      } else if (r.tab === 'file' && r.repoId) {
-        setCurrentTab('file');
+      if (r.tab !== 'workspace') {
+        setWorkspaceQuestion(undefined);
+      }
+      if (r.tab !== 'home' && r.repoId) {
+        setCurrentTab(r.tab);
       } else {
         setCurrentTab('home');
       }
@@ -218,26 +251,23 @@ export function App() {
     window.addEventListener('popstate', handlePopState);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [parseUrlRoute]);
+  }, [applyLoadedData, parseUrlRoute]);
 
   const handleSelectRepo = (repo: Repository) => {
     if (selectedRepo?.id !== repo.id) {
       setQuestionContext(null);
+      setWorkspaceQuestion(undefined);
     }
     setSelectedRepo(repo);
     localStorage.setItem('codewhy_selected_repo', repo.id);
-    if (currentTab === 'decisions') {
-      window.history.pushState(null, '', `/r/${encodeURIComponent(repo.id)}/decisions`);
-    } else if (currentTab === 'status') {
-      window.history.pushState(null, '', `/r/${encodeURIComponent(repo.id)}/status`);
-    } else if (currentTab === 'graph') {
-      window.history.pushState(null, '', `/r/${encodeURIComponent(repo.id)}/graph`);
-    } else if (currentTab === 'workspace') {
-      window.history.pushState(null, '', `/r/${encodeURIComponent(repo.id)}`);
-    } else if (currentTab === 'file') {
-      window.history.pushState(null, '', `/r/${encodeURIComponent(repo.id)}/file`);
+    if (currentTab !== 'home') {
+      const nextPath = repoPathForTab(currentTab, repo.id);
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState(null, '', nextPath);
+      }
     }
   };
 
@@ -249,8 +279,6 @@ export function App() {
     }
   };
 
-  const [workspaceQuestion, setWorkspaceQuestion] = useState<string | undefined>();
-
   const handleQuestionAnswered = (question: string, response: AskResponse) => {
     if (!selectedRepo) return;
     setQuestionContext({ repositoryId: selectedRepo.id, question, response });
@@ -258,69 +286,129 @@ export function App() {
 
   if (repoLoadError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[var(--canvas)] text-[var(--text)]">
-        <div className="text-center space-y-4">
-          <p className="text-lg font-semibold">{repoLoadError}</p>
+      <div
+        className="min-h-screen flex items-center justify-center p-6"
+        style={{
+          backgroundColor: 'var(--bg-canvas)',
+          backgroundImage:
+            'radial-gradient(ellipse 65% 45% at 50% 30%, rgba(155, 114, 229, 0.12) 0%, transparent 70%)',
+          color: 'var(--text)',
+        }}
+      >
+        <div className="dev-card max-w-md w-full p-8 text-center animate-fade-in-up">
+          <div className="flex justify-center mb-5">
+            <Logo size="md" showTagline={false} />
+          </div>
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--rose-border)] bg-[var(--rose-soft)] text-[var(--rose-text)]">
+            <ServerOff className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <h1 className="text-lg font-bold tracking-tight text-[var(--text)] mb-2">
+            Unable to reach CodeWhy API
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] leading-relaxed mb-5">
+            {repoLoadError}
+          </p>
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-lowest)] px-3.5 py-2.5 text-left font-mono text-[11px] text-[var(--text-muted)] mb-6">
+            <span className="text-[var(--text-subtle)] select-none">$ </span>
+            <span className="text-[var(--primary-light)]">uvicorn app.main:app --app-dir backend --port 8000</span>
+          </div>
           <button
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 rounded bg-[var(--primary)] text-white text-sm font-medium"
+            type="button"
+            onClick={() => loadData()}
+            disabled={isRetrying}
+            className="dev-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm w-full cursor-pointer disabled:opacity-60"
           >
-            Retry
+            <RefreshCw className={`h-4 w-4 ${isRetrying ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{isRetrying ? 'Connecting…' : 'Retry Connection'}</span>
           </button>
         </div>
       </div>
     );
   }
 
+  const pageClass = PAGE_CLASS_BY_TAB[currentTab];
+  const showDataSourceBanner = Boolean(
+    healthDataSource && healthDataSource !== 'graph' && !dismissedDataSourceBanner
+  );
+  const showFixtureBanner = Boolean(
+    selectedRepo?.fixture && dismissedFixtureRepoId !== selectedRepo.id
+  );
+
   return (
     <div
-      className={`min-h-screen flex flex-col font-sans${
-        currentTab === 'home'
-          ? ' cw-landing'
-          : currentTab === 'workspace'
-          ? ' cw-investigate-page'
-          : currentTab === 'decisions'
-          ? ' cw-decisions-page'
-          : currentTab === 'file'
-          ? ' cw-file-page'
-          : currentTab === 'status'
-          ? ' cw-status-page'
-          : currentTab === 'graph'
-          ? ' cw-graph-page'
-          : ''
-      }`}
+      className={`relative min-h-screen flex flex-col font-sans ${pageClass}`}
       style={{
-        backgroundColor: currentTab === 'home' || currentTab === 'workspace' || currentTab === 'decisions' || currentTab === 'file' || currentTab === 'status' || currentTab === 'graph' ? 'var(--cw-bg)' : 'var(--canvas)',
-        color: currentTab === 'home' || currentTab === 'workspace' || currentTab === 'decisions' || currentTab === 'file' || currentTab === 'status' || currentTab === 'graph' ? 'var(--cw-text)' : 'var(--text)',
+        backgroundColor: 'transparent',
+        color: 'var(--text)',
       }}
     >
+      <StrataBackdrop variant={currentTab === 'home' ? 'hero' : 'app'} />
+
       <Navbar
-        variant={currentTab === 'home' || currentTab === 'workspace' || currentTab === 'decisions' || currentTab === 'file' || currentTab === 'status' || currentTab === 'graph' ? 'landing' : 'default'}
+        variant="landing"
         onSelectTab={(tab) => navigateToTab(tab)}
         selectedRepo={selectedRepo}
         onOpenRepoSelector={() => setIsSelectorOpen(true)}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={toggleSidebar}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
       />
 
-      {healthDataSource && healthDataSource !== 'graph' && (
+      {showDataSourceBanner && (
         <div
           data-testid="data-source-banner"
-          className="w-full bg-[#e3b341]/15 text-[#F7ECE1] border-b border-[#e3b341]/40 px-4 py-2 text-center text-xs font-mono font-semibold tracking-wide z-30"
+          className="relative w-full flex items-center justify-center gap-2 px-4 py-1 text-[11px] font-mono border-b z-20 backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--amber-soft)',
+            borderColor: 'var(--amber-border)',
+            color: 'var(--amber-text)',
+          }}
           role="alert"
         >
-          Not running on the real graph, results may differ
-        </div>
-      )}
-      {selectedRepo?.fixture && (
-        <div
-          data-testid="fixture-banner"
-          className="w-full bg-[#9067C6]/20 text-[#F7ECE1] border-b border-[#9067C6]/45 px-4 py-2 text-center text-xs font-mono font-semibold tracking-wide z-30"
-          role="alert"
-        >
-          SAMPLE DATA, NOT REAL HISTORY
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="font-medium tracking-wide">
+            Not running on the real graph, results may differ
+          </span>
+          <button
+            type="button"
+            onClick={() => setDismissedDataSourceBanner(true)}
+            className="ml-1 rounded p-0.5 text-[var(--amber-text)] opacity-75 hover:opacity-100 hover:bg-[var(--amber-soft)] transition-all cursor-pointer"
+            aria-label="Dismiss data source warning"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 
-      <div className="flex flex-1 z-10 min-h-0">
+      {showFixtureBanner && (
+        <div
+          data-testid="fixture-banner"
+          className="relative w-full flex items-center justify-center gap-2 px-4 py-1 text-[11px] font-mono border-b z-20 backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--primary-soft)',
+            borderColor: 'var(--primary-border)',
+            color: 'var(--primary-text)',
+          }}
+          role="alert"
+        >
+          <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="font-medium tracking-wide">
+            SAMPLE DATA, NOT REAL HISTORY
+          </span>
+          <button
+            type="button"
+            onClick={() => setDismissedFixtureRepoId(selectedRepo?.id ?? null)}
+            className="ml-1 rounded p-0.5 text-[var(--primary-text)] opacity-75 hover:opacity-100 hover:bg-[var(--primary-soft)] transition-all cursor-pointer"
+            aria-label="Dismiss sample data warning"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="relative flex flex-1 min-h-0">
         <Sidebar
           variant="landing"
           currentTab={currentTab}
@@ -332,7 +420,7 @@ export function App() {
         {/* Main Content Area */}
         <main
           className="flex-1 flex flex-col min-w-0"
-          style={{ backgroundColor: 'var(--cw-bg)' }}
+          style={{ backgroundColor: 'transparent' }}
         >
           {currentTab === 'home' ? (
             <Hero
@@ -340,8 +428,7 @@ export function App() {
               selectedRepo={selectedRepo}
               onSelectRepo={handleSelectRepo}
               onNavigateToWorkspace={(question?: string) => {
-                if (question) setWorkspaceQuestion(question);
-                navigateToTab('workspace');
+                navigateToTab('workspace', undefined, question);
               }}
             />
           ) : currentTab === 'workspace' ? (
@@ -388,7 +475,20 @@ export function App() {
         onAddNewRepo={handleAddNewRepo}
       />
 
-      {currentTab !== 'home' && <Footer />}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        repositories={repositories}
+        selectedRepo={selectedRepo}
+        onSelectRepo={handleSelectRepo}
+        onNavigate={(tab) => navigateToTab(tab)}
+        onRunQuestion={(question) => navigateToTab('workspace', undefined, question)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenRepoSelector={() => setIsSelectorOpen(true)}
+      />
+
+      {currentTab !== 'home' && <div className="relative"><Footer /></div>}
     </div>
   );
 }

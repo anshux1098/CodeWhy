@@ -2,18 +2,24 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Repository } from '../types';
 import { startIngest, fetchIngestStatus, fetchRepository } from '../services/api';
 import type { IngestJobStatus } from '../services/api';
-import { 
-  GitBranch, 
-  Search, 
-  Check, 
-  ExternalLink, 
-  X, 
-  Database, 
-  ShieldCheck, 
-  FileCode, 
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  FileCode,
+  GitBranch,
   GitCommit,
   GitPullRequest,
+  Layers,
+  Loader2,
   Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  X,
+  Zap,
 } from 'lucide-react';
 
 interface LegacyRepositorySelectorModalProps {
@@ -40,6 +46,14 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
+const INGEST_STEPS = [
+  { key: 'queued', label: 'Queue', threshold: 0 },
+  { key: 'clone', label: 'Fetch', threshold: 18 },
+  { key: 'mine', label: 'Mine', threshold: 48 },
+  { key: 'verify', label: 'Verify', threshold: 75 },
+  { key: 'done', label: 'Ready', threshold: 100 },
+] as const;
+
 export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorModalProps> = ({
   isOpen,
   onClose,
@@ -51,82 +65,81 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
 
   if (!isOpen) return null;
 
-  const filteredRepos = repositories
-    .filter(r =>
-      r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.owner && r.owner.toLowerCase().includes(searchQuery.toLowerCase()))
-    );
+  const q = searchQuery.trim().toLowerCase();
+  const filteredRepos = repositories.filter(
+    (r) =>
+      r.name.toLowerCase().includes(q) ||
+      (r.owner && r.owner.toLowerCase().includes(q)) ||
+      (r.full_name && r.full_name.toLowerCase().includes(q)) ||
+      (r.scope && r.scope.toLowerCase().includes(q)),
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
-      {/* Backdrop */}
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6">
       <div
-        className="fixed inset-0 transition-opacity"
-        style={{ background: 'rgba(0,0,0,0.75)' }}
+        className="fixed inset-0 backdrop-blur-md"
+        style={{ backgroundColor: 'rgba(7, 8, 11, 0.6)' }}
         onClick={onClose}
       />
 
-      {/* Modal */}
       <div
-        className="relative w-full max-w-xl rounded-xl overflow-hidden z-10 flex flex-col"
+        className="relative w-full max-w-xl rounded-2xl overflow-hidden z-10 flex flex-col border"
         style={{
-          background: 'var(--surface-card)',
-          border: '1px solid var(--border)',
-          boxShadow: '0 0 60px rgba(0,0,0,0.6), 0 0 30px rgba(192,193,255,0.05)',
+          backgroundColor: 'var(--surface-glass)',
+          borderColor: 'var(--border-strong)',
+          boxShadow: '0 28px 80px rgba(0, 0, 0, 0.35)',
+          backdropFilter: 'blur(22px)',
+          WebkitBackdropFilter: 'blur(22px)',
           maxHeight: '80vh',
+          color: 'var(--text)',
         }}
       >
-        {/* Header */}
         <div
-          className="flex items-center justify-between px-5 py-4"
-          style={{ borderBottom: '1px solid var(--border)' }}
+          className="flex items-center justify-between px-5 py-4 border-b"
+          style={{ borderColor: 'var(--border)' }}
         >
           <div className="flex items-center gap-3">
             <div
-              className="p-2 rounded-lg"
-              style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-glow)' }}
+              className="p-2 rounded-xl border"
+              style={{
+                backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                borderColor: 'var(--primary)',
+                color: 'var(--primary)',
+              }}
             >
-              <GitBranch className="w-4 h-4" style={{ color: 'var(--primary)' }} />
+              <GitBranch className="w-4 h-4" />
             </div>
             <div>
               <h3
-                style={{
-                  fontFamily: "'Inter', sans-serif",
-                  fontWeight: 700,
-                  fontSize: '15px',
-                  color: 'var(--text)',
-                  margin: 0,
-                }}
+                className="text-sm font-bold"
+                style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}
               >
                 Select Repository
               </h3>
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)', margin: 0, marginTop: '2px', fontFamily: 'monospace' }}>
+              <p className="text-[11px] mt-0.5 font-mono" style={{ color: 'var(--text-muted)' }}>
                 Choose a repository to inspect architectural provenance
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg cursor-pointer transition-colors"
-            style={{ color: 'var(--text-muted)', background: 'transparent' }}
-            onMouseEnter={e => {
-              (e.currentTarget as HTMLButtonElement).style.background = 'var(--surface-hover)';
-              (e.currentTarget as HTMLButtonElement).style.color = 'var(--text)';
+            className="p-1.5 rounded-lg border cursor-pointer transition-opacity hover:opacity-80"
+            style={{
+              color: 'var(--text-muted)',
+              borderColor: 'var(--border)',
+              backgroundColor: 'var(--surface-lowest)',
             }}
-            onMouseLeave={e => {
-              (e.currentTarget as HTMLButtonElement).style.background = 'transparent';
-              (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-muted)';
-            }}
+            aria-label="Close repository selector"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Search */}
         <div className="px-5 pt-4 pb-2">
           <div
-            className="flex items-center gap-2 px-3 py-2 rounded-lg"
-            style={{ background: 'var(--surface-lowest)', border: '1px solid var(--border)' }}
+            className="flex items-center gap-2 px-3 py-2 rounded-xl border"
+            style={{ backgroundColor: 'var(--surface-lowest)', borderColor: 'var(--border)' }}
           >
             <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-subtle)' }} />
             <input
@@ -134,26 +147,15 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
               placeholder="Filter repositories..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                flex: 1,
-                background: 'transparent',
-                border: 'none',
-                outline: 'none',
-                fontSize: '12px',
-                fontFamily: 'monospace',
-                color: 'var(--text)',
-              }}
+              className="flex-1 bg-transparent border-none outline-none text-xs font-mono"
+              style={{ color: 'var(--text)' }}
             />
           </div>
         </div>
 
-        {/* Repo List */}
         <div className="p-5 pt-3 flex flex-col gap-3 overflow-y-auto">
           {filteredRepos.length === 0 ? (
-            <div
-              className="text-center py-10 font-mono text-xs"
-              style={{ color: 'var(--text-subtle)' }}
-            >
+            <div className="text-center py-10 font-mono text-xs" style={{ color: 'var(--text-subtle)' }}>
               No repositories match "{searchQuery}"
             </div>
           ) : (
@@ -162,46 +164,31 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
               return (
                 <div
                   key={repo.id}
-                  onClick={() => { onSelectRepo(repo); onClose(); }}
-                  className="rounded-xl p-4 cursor-pointer transition-all"
+                  onClick={() => {
+                    onSelectRepo(repo);
+                    onClose();
+                  }}
+                  className="rounded-xl p-4 cursor-pointer border transition-colors"
                   style={{
-                    background: isSelected ? 'var(--surface-raised)' : 'transparent',
-                    border: `1px solid ${isSelected ? 'var(--evidence-emerald)' : 'var(--border)'}`,
-                    boxShadow: isSelected ? '0 0 16px rgba(16,185,129,0.10)' : 'none',
-                  }}
-                  onMouseEnter={e => {
-                    if (!isSelected) {
-                      (e.currentTarget as HTMLDivElement).style.borderColor = 'var(--primary)';
-                      (e.currentTarget as HTMLDivElement).style.background = 'var(--surface-raised)';
-                    }
-                  }}
-                  onMouseLeave={e => {
-                    if (!isSelected) {
-                      (e.currentTarget as HTMLDivElement).style.borderColor = 'var(--border)';
-                      (e.currentTarget as HTMLDivElement).style.background = 'transparent';
-                    }
+                    backgroundColor: isSelected
+                      ? 'var(--primary-soft, rgba(224, 159, 90, 0.12))'
+                      : 'var(--surface)',
+                    borderColor: isSelected ? 'var(--primary)' : 'var(--border)',
                   }}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span
-                          style={{
-                            fontFamily: 'monospace',
-                            fontSize: '14px',
-                            fontWeight: 600,
-                            color: isSelected ? 'var(--evidence-emerald)' : 'var(--text)',
-                          }}
-                        >
+                        <span className="font-mono text-sm font-semibold truncate" style={{ color: 'var(--text)' }}>
                           {repo.name}
                         </span>
                         {isSelected && (
                           <span
-                            className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded"
+                            className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border"
                             style={{
-                              color: 'var(--evidence-emerald)',
-                              background: 'var(--emerald-soft)',
-                              border: '1px solid var(--emerald-border)',
+                              color: 'var(--secondary)',
+                              backgroundColor: 'var(--secondary-soft, rgba(58, 209, 197, 0.1))',
+                              borderColor: 'var(--secondary)',
                             }}
                           >
                             <Check className="w-3 h-3" /> Active
@@ -209,11 +196,11 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
                         )}
                         {repo.fixture && (
                           <span
-                            className="text-[10px] font-mono px-1.5 py-0.5 rounded"
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded border"
                             style={{
-                              color: 'var(--rationale-amber)',
-                              background: 'var(--amber-soft)',
-                              border: '1px solid var(--amber-border)',
+                              color: 'var(--amber)',
+                              backgroundColor: 'var(--amber-soft, transparent)',
+                              borderColor: 'var(--amber-border, var(--border))',
                             }}
                           >
                             fixture
@@ -222,32 +209,31 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
                       </div>
 
                       {repo.scope && (
-                        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '8px' }}>
+                        <p className="text-[11px] mb-2 truncate" style={{ color: 'var(--text-muted)' }}>
                           {repo.scope}
                         </p>
                       )}
 
-                      {/* Metrics */}
-                      <div className="flex flex-wrap items-center gap-3" style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-muted)' }}>
-                        <div className="flex items-center gap-1">
-                          <ShieldCheck className="w-3 h-3" style={{ color: 'var(--evidence-emerald)' }} />
-                          <span>{repo.counts.decisions} decisions</span>
-                        </div>
-                        <span style={{ color: 'var(--border-strong)' }}>•</span>
-                        <div className="flex items-center gap-1">
-                          <FileCode className="w-3 h-3" style={{ color: 'var(--entity-cyan)' }} />
-                          <span>{repo.counts.entities} entities</span>
-                        </div>
-                        <span style={{ color: 'var(--border-strong)' }}>•</span>
-                        <div className="flex items-center gap-1">
-                          <GitPullRequest className="w-3 h-3" style={{ color: 'var(--primary-container)' }} />
-                          <span>{repo.counts.pull_requests} PRs</span>
-                        </div>
-                        <span style={{ color: 'var(--border-strong)' }}>•</span>
-                        <div className="flex items-center gap-1">
-                          <GitCommit className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
-                          <span>{repo.counts.commits} commits</span>
-                        </div>
+                      <div
+                        className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3" style={{ color: 'var(--secondary)' }} />
+                          {repo.counts.decisions} decisions
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <FileCode className="w-3 h-3" style={{ color: 'var(--primary)' }} />
+                          {repo.counts.entities} entities
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <GitPullRequest className="w-3 h-3" style={{ color: 'var(--secondary)' }} />
+                          {repo.counts.pull_requests} PRs
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <GitCommit className="w-3 h-3" style={{ color: 'var(--text-subtle)' }} />
+                          {repo.counts.commits} commits
+                        </span>
                       </div>
                     </div>
 
@@ -257,11 +243,9 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
-                        className="p-1.5 rounded-lg flex-shrink-0 transition-colors"
+                        className="p-1.5 rounded-lg shrink-0 transition-opacity hover:opacity-80"
                         style={{ color: 'var(--text-subtle)' }}
                         title="Open on GitHub"
-                        onMouseEnter={e => (e.currentTarget as HTMLAnchorElement).style.color = 'var(--primary)'}
-                        onMouseLeave={e => (e.currentTarget as HTMLAnchorElement).style.color = 'var(--text-subtle)'}
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
@@ -276,7 +260,6 @@ export const LegacyRepositorySelectorModal: React.FC<LegacyRepositorySelectorMod
     </div>
   );
 };
-
 
 interface RepositorySelectorModalProps {
   isOpen: boolean;
@@ -317,7 +300,6 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
     }
   }, []);
 
-  // Polling effect
   useEffect(() => {
     if (!ingestJobId) return;
     clearPolling();
@@ -327,7 +309,13 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
         setIngestStatus(status);
         if (status.status === 'done') {
           clearPolling();
-          const canonicalSlug = status.repo || ingestRepo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+          const canonicalSlug =
+            status.repo ||
+            ingestRepo
+              .trim()
+              .replace(/^https?:\/\/github\.com\//i, '')
+              .replace(/\.git$/i, '')
+              .replace(/^\/+|\/+$/g, '');
           const resultId = status.result_repo_id ?? canonicalSlug.replace('/', '-');
           let resolvedRepo: Repository = {
             id: resultId,
@@ -358,7 +346,6 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
           setIngestError(status.error ?? 'Ingestion failed');
         }
       } catch (e) {
-        // transient poll error — keep polling
         console.error('Ingest poll error', e);
       }
     }, 3000);
@@ -366,15 +353,14 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ingestJobId]);
 
-  // Cleanup on unmount
   useEffect(() => clearPolling, [clearPolling]);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  // Dialog keyboard contract: trap Tab inside the modal, close on Escape, and
-  // hand focus back to the trigger when the dialog unmounts.
+  // Keep close button as the first focusable element so initial focus lands there
+  // (p1-regressions.test.tsx contract).
   useEffect(() => {
     if (!isOpen) return;
 
@@ -431,17 +417,59 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
 
   if (!isOpen) return null;
 
+  const q = searchQuery.trim().toLowerCase();
   const filteredRepos = repositories.filter(
     (r) =>
-      r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.owner && r.owner.toLowerCase().includes(searchQuery.toLowerCase()))
+      r.name.toLowerCase().includes(q) ||
+      (r.owner && r.owner.toLowerCase().includes(q)) ||
+      (r.full_name && r.full_name.toLowerCase().includes(q)) ||
+      (r.scope && r.scope.toLowerCase().includes(q)),
   );
 
+  const normalizedSlugPreview = (() => {
+    const raw = ingestRepo.trim();
+    if (!raw || !raw.includes('/')) return null;
+    return raw
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
+  })();
+
+  const handleStartIngest = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    const repo = ingestRepo.trim();
+    if (!repo || !repo.includes('/')) {
+      setIngestError('Please enter a valid GitHub URL or owner/repo (e.g. pallets/flask)');
+      return;
+    }
+    const parsedFiles = ingestFiles
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setIngestError(null);
+    setIsSubmitting(true);
+    try {
+      const job = await startIngest(repo, {
+        mode: ingestMode,
+        files: parsedFiles,
+      });
+      setIngestJobId(job.job_id);
+      setIngestStatus(job);
+    } catch (e) {
+      setIngestError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const progressPct = ingestStatus ? Math.max(0, Math.min(100, ingestStatus.progress_pct)) : 0;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
-      {/* Backdrop */}
-      <div 
-        className="fixed inset-0 bg-black/70 transition-opacity"
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6">
+      {/* Dual-theme translucent scrim */}
+      <div
+        className="fixed inset-0 transition-opacity backdrop-blur-md"
+        style={{ backgroundColor: 'rgba(7, 8, 11, 0.56)' }}
         onClick={onClose}
         aria-hidden="true"
       />
@@ -454,27 +482,71 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
         aria-labelledby="repository-selector-title"
         aria-describedby="repository-selector-description"
         tabIndex={-1}
-        className="relative w-full max-w-2xl bg-[#191628] border border-[#CAC4CE]/25 rounded-2xl shadow-2xl overflow-hidden z-10 flex flex-col max-h-[85vh] text-[#F7ECE1]"
+        className="relative w-full max-w-2xl rounded-2xl overflow-hidden z-10 flex flex-col max-h-[86vh] border motion-safe:animate-[fadeInUp_0.18s_ease-out_both]"
+        style={{
+          backgroundColor: 'var(--surface-glass)',
+          borderColor: 'var(--border-strong)',
+          boxShadow: '0 32px 90px rgba(0, 0, 0, 0.36)',
+          backdropFilter: 'blur(24px)',
+          WebkitBackdropFilter: 'blur(24px)',
+          color: 'var(--text)',
+        }}
       >
-        
+        {/* Top copper/vermilion hairline */}
+        <span
+          aria-hidden="true"
+          className="block h-[2px] w-full shrink-0"
+          style={{
+            background:
+              'linear-gradient(90deg, var(--primary) 0%, var(--secondary) 70%, transparent 100%)',
+          }}
+        />
+
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#CAC4CE]/20 bg-[#242038]">
+        <div
+          className="flex items-center justify-between px-6 py-4 border-b"
+          style={{
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface-lowest)',
+          }}
+        >
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-[#2E284A] text-[#C5B0E6] border border-[#9067C6]/45">
-              <GitBranch className="w-4 h-4 text-[#C5B0E6]" />
+            <div
+              className="p-2.5 rounded-xl border"
+              style={{
+                backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                borderColor: 'var(--primary)',
+                color: 'var(--primary)',
+              }}
+            >
+              <GitBranch className="w-4 h-4" />
             </div>
             <div>
-              <h3 id="repository-selector-title" className="text-base font-semibold text-[#F7ECE1] leading-snug">
+              <h3
+                id="repository-selector-title"
+                className="text-base font-bold leading-snug tracking-tight"
+                style={{ fontFamily: 'var(--font-display)', color: 'var(--text)' }}
+              >
                 Select Target Repository
               </h3>
-              <p id="repository-selector-description" className="text-xs text-[#CAC4CE] mt-0.5">
-                Choose a repository to inspect architectural provenance
+              <p
+                id="repository-selector-description"
+                className="text-xs mt-0.5"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Choose an indexed repository or ingest a new GitHub target
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 text-[#F7ECE1] bg-[#2E284A] hover:bg-[#3A335C] border border-[#CAC4CE]/25 rounded-lg transition-colors cursor-pointer"
+            className="p-2 rounded-lg border transition-opacity hover:opacity-80 cursor-pointer"
+            style={{
+              color: 'var(--text)',
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--border)',
+            }}
             aria-label="Close repository selector"
             title="Close (Esc)"
           >
@@ -483,51 +555,150 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-[#CAC4CE]/20 px-6 bg-[#242038] gap-1">
+        <div
+          className="flex items-center gap-1.5 px-6 py-3 border-b"
+          style={{
+            borderColor: 'var(--border)',
+            backgroundColor: 'var(--surface)',
+          }}
+        >
           <button
+            type="button"
             onClick={() => setActiveTab('existing')}
-            className={`py-3 px-4 text-xs font-semibold border-b-2 transition-colors flex items-center gap-2 cursor-pointer rounded-t-lg ${
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-2 cursor-pointer"
+            style={
               activeTab === 'existing'
-                ? 'border-[#9067C6] text-[#F7ECE1] bg-[#2E284A]'
-                : 'border-transparent text-[#CAC4CE] hover:text-[#F7ECE1] hover:bg-[#2E284A]/55'
-            }`}
+                ? {
+                    backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                    borderColor: 'var(--primary)',
+                    color: 'var(--text)',
+                  }
+                : {
+                    backgroundColor: 'transparent',
+                    borderColor: 'transparent',
+                    color: 'var(--text-muted)',
+                  }
+            }
           >
-            <Database className={`w-3.5 h-3.5 ${activeTab === 'existing' ? 'text-[#C5B0E6]' : 'text-[#8D86C9]'}`} />
-            <span>Available Repositories ({repositories.length})</span>
+            <Database
+              className="w-3.5 h-3.5"
+              style={{ color: activeTab === 'existing' ? 'var(--primary)' : 'var(--text-subtle)' }}
+            />
+            <span>Available Repositories</span>
+            <span
+              className="px-1.5 py-0.5 rounded-md font-mono text-[10px] tabular-nums"
+              style={{
+                backgroundColor:
+                  activeTab === 'existing' ? 'var(--surface-lowest)' : 'var(--surface-raised)',
+                color: activeTab === 'existing' ? 'var(--primary)' : 'var(--text-muted)',
+              }}
+            >
+              {repositories.length}
+            </span>
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('custom')}
-            className={`py-3 px-4 text-xs font-semibold border-b-2 transition-colors flex items-center gap-2 cursor-pointer rounded-t-lg ${
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-2 cursor-pointer"
+            style={
               activeTab === 'custom'
-                ? 'border-[#9067C6] text-[#F7ECE1] bg-[#2E284A]'
-                : 'border-transparent text-[#CAC4CE] hover:text-[#F7ECE1] hover:bg-[#2E284A]/55'
-            }`}
+                ? {
+                    backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                    borderColor: 'var(--primary)',
+                    color: 'var(--text)',
+                  }
+                : {
+                    backgroundColor: 'transparent',
+                    borderColor: 'transparent',
+                    color: 'var(--text-muted)',
+                  }
+            }
           >
-            <Plus className={`w-3.5 h-3.5 ${activeTab === 'custom' ? 'text-[#C5B0E6]' : 'text-[#8D86C9]'}`} />
-            <span>Add Target</span>
+            <Plus
+              className="w-3.5 h-3.5"
+              style={{ color: activeTab === 'custom' ? 'var(--primary)' : 'var(--text-subtle)' }}
+            />
+            <span>Add / Ingest Repository</span>
           </button>
         </div>
 
         {/* Content Body */}
         {activeTab === 'existing' ? (
-          <div className="p-6 flex flex-col gap-4 overflow-y-auto bg-[#191628]">
+          <div className="p-6 flex flex-col gap-4 overflow-y-auto">
             {/* Search Input */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#CAC4CE] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="relative flex items-center">
+              <Search
+                className="w-4 h-4 absolute left-3.5 pointer-events-none"
+                style={{ color: 'var(--text-subtle)' }}
+              />
               <input
                 type="text"
                 placeholder="Filter by name, owner, or scope..."
+                aria-label="Filter repositories"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 bg-[#161324] border border-[#CAC4CE]/25 rounded-xl text-xs font-mono text-[#F7ECE1] placeholder:text-[#CAC4CE]/70 focus:outline-none focus:border-[#9067C6] focus:ring-2 focus:ring-[#9067C6]/35 transition-colors"
+                className="dev-input w-full pl-10 pr-20 py-2.5 rounded-xl text-xs font-mono"
+                style={{
+                  backgroundColor: 'var(--surface-lowest)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                }}
               />
+              <div className="absolute right-3 flex items-center gap-1.5">
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="p-1 rounded-md transition-opacity hover:opacity-80 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+                {searchQuery && (
+                  <span
+                    className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded"
+                    style={{
+                      backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                      color: 'var(--primary)',
+                    }}
+                  >
+                    {filteredRepos.length}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Repositories List */}
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {filteredRepos.length === 0 ? (
-                <div className="text-center py-8 text-[#CAC4CE] text-xs font-mono bg-[#242038] rounded-xl border border-[#CAC4CE]/20">
-                  No repositories match "{searchQuery}"
+                <div
+                  className="flex flex-col items-center justify-center py-10 px-4 text-center rounded-xl border"
+                  style={{
+                    backgroundColor: 'var(--surface-lowest)',
+                    borderColor: 'var(--border)',
+                  }}
+                >
+                  <Search className="w-5 h-5 mb-2.5" style={{ color: 'var(--text-subtle)' }} />
+                  <p className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
+                    No repositories match "{searchQuery}"
+                  </p>
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="mt-3 text-[11px] font-medium px-3 py-1.5 rounded-lg border transition-colors cursor-pointer"
+                      style={{
+                        borderColor: 'var(--primary)',
+                        color: 'var(--primary)',
+                        backgroundColor: 'var(--surface)',
+                      }}
+                    >
+                      Clear filter
+                    </button>
+                  )}
                 </div>
               ) : (
                 filteredRepos.map((repo) => {
@@ -550,63 +721,129 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
                           onClose();
                         }
                       }}
-                      className={`group p-4 rounded-xl border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9067C6] ${
+                      className="group relative p-4 rounded-xl border transition-colors cursor-pointer"
+                      style={
                         isSelected
-                          ? 'bg-[#322952] border-[#9067C6] ring-1 ring-[#9067C6]/50 shadow-sm'
-                          : 'bg-[#242038] border-[#CAC4CE]/20 hover:border-[#9067C6]/70 hover:bg-[#2C2647]'
-                      }`}
+                          ? {
+                              backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.12))',
+                              borderColor: 'var(--primary)',
+                            }
+                          : {
+                              backgroundColor: 'var(--surface)',
+                              borderColor: 'var(--border)',
+                            }
+                      }
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="space-y-2 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             {isSelected && (
                               <span
-                                className="w-2 h-2 rounded-full bg-[#C5B0E6] shrink-0"
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: 'var(--primary)',
+                                  boxShadow: '0 0 8px var(--primary)',
+                                }}
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="font-mono text-sm font-semibold text-[#F7ECE1] group-hover:text-white transition-colors truncate">
-                              {repo.name}
+                            <span
+                              className="font-mono text-sm font-semibold truncate"
+                              style={{ color: 'var(--text)' }}
+                            >
+                              {repo.owner && !repo.name.includes('/') ? (
+                                <>
+                                  <span style={{ color: 'var(--text-subtle)', fontWeight: 400 }}>
+                                    {repo.owner}/
+                                  </span>
+                                  {repo.name}
+                                </>
+                              ) : (
+                                repo.name
+                              )}
                             </span>
                             {isSelected && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-white bg-[#9067C6] px-2 py-0.5 rounded-md">
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md border"
+                                style={{
+                                  color: 'var(--secondary)',
+                                  backgroundColor: 'var(--secondary-soft, rgba(58, 209, 197, 0.1))',
+                                  borderColor: 'var(--secondary)',
+                                }}
+                              >
                                 <Check className="w-3 h-3" /> Selected
                               </span>
                             )}
                             {repo.fixture && (
-                              <span className="text-[10px] font-mono font-semibold text-[#F7ECE1] bg-[#161324] border border-[#CAC4CE]/25 px-1.5 py-0.5 rounded">
+                              <span
+                                className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border"
+                                style={{
+                                  color: 'var(--amber)',
+                                  backgroundColor: 'var(--amber-soft, transparent)',
+                                  borderColor: 'var(--amber-border, var(--border))',
+                                }}
+                              >
                                 fixture
                               </span>
                             )}
                           </div>
 
                           {repo.scope && (
-                            <p className="text-xs text-[#CAC4CE] line-clamp-1">
+                            <p className="text-xs line-clamp-1" style={{ color: 'var(--text-muted)' }}>
                               {repo.scope}
                             </p>
                           )}
 
-                          {/* Metric Pill Grid */}
-                          <div className="flex flex-wrap items-center gap-2.5 pt-1 text-xs font-mono text-[#CAC4CE]">
-                            <div className="flex items-center gap-1 text-[#F7ECE1]">
-                              <ShieldCheck className="w-3.5 h-3.5 text-[#3fb950]" />
-                              <span>{repo.counts.decisions} decisions</span>
-                            </div>
-                            <span className="text-[#CAC4CE]/40">•</span>
-                            <div className="flex items-center gap-1 text-[#F7ECE1]">
-                              <FileCode className="w-3.5 h-3.5 text-[#C5B0E6]" />
-                              <span>{repo.counts.entities} entities</span>
-                            </div>
-                            <span className="text-[#CAC4CE]/40">•</span>
-                            <div className="flex items-center gap-1 text-[#F7ECE1]">
-                              <GitPullRequest className="w-3.5 h-3.5 text-[#8D86C9]" />
-                              <span>{repo.counts.pull_requests} PRs</span>
-                            </div>
-                            <span className="text-[#CAC4CE]/40">•</span>
-                            <div className="flex items-center gap-1 text-[#F7ECE1]">
-                              <GitCommit className="w-3.5 h-3.5 text-[#CAC4CE]" />
-                              <span>{repo.counts.commits} commits</span>
-                            </div>
+                          {/* Metric Chips */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-mono tabular-nums">
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border"
+                              style={{
+                                backgroundColor: 'var(--surface-lowest)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <ShieldCheck className="w-3 h-3" style={{ color: 'var(--secondary)' }} />
+                              <span>{repo.counts.decisions}</span>
+                              <span style={{ color: 'var(--text-subtle)' }}>decisions</span>
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border"
+                              style={{
+                                backgroundColor: 'var(--surface-lowest)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <FileCode className="w-3 h-3" style={{ color: 'var(--primary)' }} />
+                              <span>{repo.counts.entities}</span>
+                              <span style={{ color: 'var(--text-subtle)' }}>entities</span>
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border"
+                              style={{
+                                backgroundColor: 'var(--surface-lowest)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <GitPullRequest className="w-3 h-3" style={{ color: 'var(--secondary)' }} />
+                              <span>{repo.counts.pull_requests}</span>
+                              <span style={{ color: 'var(--text-subtle)' }}>PRs</span>
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border"
+                              style={{
+                                backgroundColor: 'var(--surface-lowest)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <GitCommit className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
+                              <span>{repo.counts.commits}</span>
+                              <span style={{ color: 'var(--text-subtle)' }}>commits</span>
+                            </span>
                           </div>
                         </div>
 
@@ -617,11 +854,12 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
                             onKeyDown={(e) => e.stopPropagation()}
-                            className={`p-2 rounded-lg transition-colors flex-shrink-0 border ${
-                              isSelected
-                                ? 'text-[#F7ECE1] bg-[#242038] border-[#9067C6]/50 hover:border-[#9067C6]'
-                                : 'text-[#CAC4CE] border-transparent hover:text-[#F7ECE1] hover:bg-[#322952]'
-                            }`}
+                            className="p-2 rounded-lg transition-colors shrink-0 border"
+                            style={{
+                              color: isSelected ? 'var(--text)' : 'var(--text-muted)',
+                              backgroundColor: isSelected ? 'var(--surface-lowest)' : 'transparent',
+                              borderColor: isSelected ? 'var(--primary)' : 'transparent',
+                            }}
                             title="Open repository in GitHub"
                             aria-label={`Open ${repo.name} on GitHub`}
                           >
@@ -636,130 +874,285 @@ export const RepositorySelectorModal: React.FC<RepositorySelectorModalProps> = (
             </div>
           </div>
         ) : (
-          <div className="p-6 space-y-4 overflow-y-auto bg-[#191628]">
-            <div className="space-y-3.5">
-              <div>
-                <label htmlFor="ingest-repo-input" className="block text-xs font-semibold text-[#F7ECE1] mb-1.5">
-                  GitHub Repository URL or owner/repo
-                </label>
-                <input
-                  id="ingest-repo-input"
-                  type="text"
-                  placeholder="https://github.com/pallets/flask or pallets/flask"
-                  value={ingestRepo}
-                  onChange={(e) => {
-                    setIngestRepo(e.target.value);
-                    setIngestError(null);
-                  }}
-                  disabled={isSubmitting || !!ingestJobId}
-                  className="w-full px-3.5 py-2.5 bg-[#161324] border border-[#CAC4CE]/25 rounded-xl text-xs font-mono text-[#F7ECE1] placeholder:text-[#CAC4CE]/70 focus:outline-none focus:border-[#9067C6] focus:ring-2 focus:ring-[#9067C6]/35"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#F7ECE1] mb-1.5">
-                  Scan Mode
-                </label>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    disabled={isSubmitting || !!ingestJobId}
-                    onClick={() => setIngestMode('quick')}
-                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                      ingestMode === 'quick'
-                        ? 'bg-[#322952] border-[#9067C6] text-[#F7ECE1] ring-1 ring-[#9067C6]/50'
-                        : 'bg-[#242038] border-[#CAC4CE]/20 text-[#CAC4CE] hover:border-[#9067C6]/65 hover:text-[#F7ECE1]'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold text-[#F7ECE1]">Quick Start (~30–45s)</div>
-                    <div className="text-[11px] text-[#CAC4CE] mt-0.5">Top 8 hotspot files · 25 high-signal PRs</div>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSubmitting || !!ingestJobId}
-                    onClick={() => setIngestMode('deep')}
-                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                      ingestMode === 'deep'
-                        ? 'bg-[#322952] border-[#9067C6] text-[#F7ECE1] ring-1 ring-[#9067C6]/50'
-                        : 'bg-[#242038] border-[#CAC4CE]/20 text-[#CAC4CE] hover:border-[#9067C6]/65 hover:text-[#F7ECE1]'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold text-[#F7ECE1]">Deep Scan</div>
-                    <div className="text-[11px] text-[#CAC4CE] mt-0.5">Top 20 files · up to 200 PRs</div>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="ingest-files-input" className="block text-xs font-semibold text-[#F7ECE1] mb-1.5">
-                  Target Files <span className="font-normal text-[#CAC4CE]">(optional — leave blank for zero-config auto-discovery)</span>
-                </label>
-                <input
-                  id="ingest-files-input"
-                  type="text"
-                  placeholder="Leave blank to auto-discover hotspot files, or comma-separate paths"
-                  value={ingestFiles}
-                  onChange={(e) => setIngestFiles(e.target.value)}
-                  disabled={isSubmitting || !!ingestJobId}
-                  className="w-full px-3.5 py-2.5 bg-[#161324] border border-[#CAC4CE]/25 rounded-xl text-xs font-mono text-[#F7ECE1] placeholder:text-[#CAC4CE]/70 focus:outline-none focus:border-[#9067C6] focus:ring-2 focus:ring-[#9067C6]/35"
-                />
-              </div>
-
-              <button
-                onClick={async () => {
-                  const repo = ingestRepo.trim();
-                  if (!repo || !repo.includes('/')) {
-                    setIngestError('Please enter a valid GitHub URL or owner/repo (e.g. pallets/flask)');
-                    return;
-                  }
-                  const parsedFiles = ingestFiles
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                  setIngestError(null);
-                  setIsSubmitting(true);
-                  try {
-                    const job = await startIngest(repo, {
-                      mode: ingestMode,
-                      files: parsedFiles,
-                    });
-                    setIngestJobId(job.job_id);
-                    setIngestStatus(job);
-                  } catch (e) {
-                    setIngestError(e instanceof Error ? e.message : String(e));
-                  } finally {
-                    setIsSubmitting(false);
-                  }
-                }}
-                disabled={isSubmitting || !!ingestJobId || !ingestRepo.trim()}
-                className="px-4 py-2.5 bg-[#9067C6] text-white text-xs font-semibold rounded-xl hover:bg-[#7B52B3] transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-sm"
+          <form onSubmit={handleStartIngest} className="p-6 space-y-5 overflow-y-auto">
+            <div>
+              <label
+                htmlFor="ingest-repo-input"
+                className="flex items-center justify-between text-xs font-semibold mb-1.5"
+                style={{ color: 'var(--text)' }}
               >
-                {isSubmitting ? 'Starting…' : ingestMode === 'quick' ? 'Quick Analyze Repository' : 'Deep Analyze Repository'}
-              </button>
-
-              {ingestError && (
-                <p className="text-[#f85149] text-xs font-mono font-medium">{ingestError}</p>
-              )}
-
-              {ingestStatus && ingestStatus.status !== 'failed' && (
-                <div className="space-y-2 pt-1 bg-[#242038] p-3.5 rounded-xl border border-[#CAC4CE]/25">
-                  <div className="flex justify-between items-center text-xs font-mono text-[#F7ECE1]">
-                    <span>{ingestStatus.phase ?? ingestStatus.status}</span>
-                    <span>{ingestStatus.progress_pct}%</span>
-                  </div>
-                  <div className="w-full bg-[#161324] rounded-full h-2">
-                    <div
-                      className="bg-[#9067C6] h-2 rounded-full transition-all"
-                      style={{ width: `${ingestStatus.progress_pct}%` }}
-                    />
-                  </div>
-                  {ingestStatus.status === 'done' && (
-                    <p className="text-xs font-mono font-medium text-[#3fb950]">Done! Loading repository…</p>
-                  )}
-                </div>
-              )}
+                <span>GitHub Repository URL or owner/repo</span>
+                {normalizedSlugPreview && (
+                  <span
+                    className="font-mono text-[10px] font-medium px-1.5 py-0.5 rounded"
+                    style={{
+                      backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                      color: 'var(--primary)',
+                    }}
+                  >
+                    {normalizedSlugPreview}
+                  </span>
+                )}
+              </label>
+              <input
+                id="ingest-repo-input"
+                type="text"
+                placeholder="https://github.com/pallets/flask or pallets/flask"
+                value={ingestRepo}
+                onChange={(e) => {
+                  setIngestRepo(e.target.value);
+                  setIngestError(null);
+                }}
+                disabled={isSubmitting || !!ingestJobId}
+                className="dev-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--surface-lowest)',
+                  borderColor: ingestError ? 'var(--rose)' : 'var(--border)',
+                  color: 'var(--text)',
+                }}
+              />
             </div>
-          </div>
+
+            <div>
+              <span className="block text-xs font-semibold mb-2" style={{ color: 'var(--text)' }}>
+                Scan Depth
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={isSubmitting || !!ingestJobId}
+                  onClick={() => setIngestMode('quick')}
+                  className="p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60"
+                  style={
+                    ingestMode === 'quick'
+                      ? {
+                          backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                          borderColor: 'var(--primary)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                        }
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      <Zap className="w-3.5 h-3.5" style={{ color: 'var(--primary)' }} />
+                      Quick Start
+                    </span>
+                    <span
+                      className="font-mono text-[10px] px-1.5 py-0.5 rounded"
+                      style={{
+                        backgroundColor: 'var(--surface-lowest)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      ~30–45s
+                    </span>
+                  </div>
+                  <p className="text-[11px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                    Top 8 hotspot files · 25 high-signal PRs
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSubmitting || !!ingestJobId}
+                  onClick={() => setIngestMode('deep')}
+                  className="p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60"
+                  style={
+                    ingestMode === 'deep'
+                      ? {
+                          backgroundColor: 'var(--primary-soft, rgba(224, 159, 90, 0.14))',
+                          borderColor: 'var(--primary)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                        }
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      <Layers className="w-3.5 h-3.5" style={{ color: 'var(--secondary)' }} />
+                      Deep Scan
+                    </span>
+                    <span
+                      className="font-mono text-[10px] px-1.5 py-0.5 rounded"
+                      style={{
+                        backgroundColor: 'var(--surface-lowest)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      full history
+                    </span>
+                  </div>
+                  <p className="text-[11px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                    Top 20 files · up to 200 PRs
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="ingest-files-input"
+                className="block text-xs font-semibold mb-1.5"
+                style={{ color: 'var(--text)' }}
+              >
+                Target Files{' '}
+                <span className="font-normal" style={{ color: 'var(--text-subtle)' }}>
+                  (optional — blank enables auto-discovery)
+                </span>
+              </label>
+              <input
+                id="ingest-files-input"
+                type="text"
+                placeholder="src/core/router.py, src/auth/session.py"
+                value={ingestFiles}
+                onChange={(e) => setIngestFiles(e.target.value)}
+                disabled={isSubmitting || !!ingestJobId}
+                className="dev-input w-full px-3.5 py-2.5 rounded-xl text-xs font-mono disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--surface-lowest)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <p className="text-[11px]" style={{ color: 'var(--text-subtle)' }}>
+                Extracts verified quotes and temporal supersession chains automatically.
+              </p>
+              <button
+                type="submit"
+                disabled={isSubmitting || !!ingestJobId || !ingestRepo.trim()}
+                className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl border transition-opacity hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--primary)',
+                  borderColor: 'var(--primary)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Starting…</span>
+                  </>
+                ) : ingestJobId ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Analyzing…</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {ingestMode === 'quick'
+                        ? 'Quick Analyze Repository'
+                        : 'Deep Analyze Repository'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {ingestError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 p-3 rounded-xl border text-xs font-mono"
+                style={{
+                  backgroundColor: 'var(--rose-soft, rgba(251, 113, 133, 0.1))',
+                  borderColor: 'var(--rose-border, var(--rose))',
+                  color: 'var(--rose)',
+                }}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{ingestError}</span>
+              </div>
+            )}
+
+            {ingestStatus && ingestStatus.status !== 'failed' && (
+              <div
+                className="space-y-3.5 p-4 rounded-xl border"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: ingestStatus.status === 'done' ? 'var(--secondary)' : 'var(--primary)',
+                }}
+              >
+                <div className="flex justify-between items-center text-xs font-mono">
+                  <span className="inline-flex items-center gap-2 font-medium" style={{ color: 'var(--text)' }}>
+                    {ingestStatus.status === 'done' ? (
+                      <CheckCircle2 className="w-4 h-4" style={{ color: 'var(--secondary)' }} />
+                    ) : (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--primary)' }} />
+                    )}
+                    <span>{ingestStatus.phase ?? ingestStatus.status}</span>
+                  </span>
+                  <span className="tabular-nums font-semibold" style={{ color: 'var(--primary)' }}>
+                    {progressPct}%
+                  </span>
+                </div>
+
+                <div
+                  className="w-full rounded-full h-2 overflow-hidden"
+                  style={{ backgroundColor: 'var(--surface-lowest)' }}
+                >
+                  <div
+                    className="h-2 rounded-full transition-all duration-500"
+                    style={{
+                      width: `${progressPct}%`,
+                      backgroundColor:
+                        ingestStatus.status === 'done' ? 'var(--secondary)' : 'var(--primary)',
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-5 gap-1.5 pt-0.5">
+                  {INGEST_STEPS.map((step) => {
+                    const reached =
+                      ingestStatus.status === 'done' || progressPct >= step.threshold;
+                    return (
+                      <div key={step.key} className="flex flex-col items-center gap-1">
+                        <span
+                          className="w-full h-1 rounded-full transition-colors duration-300"
+                          style={{
+                            backgroundColor:
+                              ingestStatus.status === 'done'
+                                ? 'var(--secondary)'
+                                : reached
+                                  ? 'var(--primary)'
+                                  : 'var(--border)',
+                          }}
+                        />
+                        <span
+                          className="text-[10px] font-mono"
+                          style={{
+                            color: reached ? 'var(--text)' : 'var(--text-subtle)',
+                          }}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {ingestStatus.status === 'done' && (
+                  <p className="text-xs font-mono font-medium" style={{ color: 'var(--secondary)' }}>
+                    Done! Loading repository…
+                  </p>
+                )}
+              </div>
+            )}
+          </form>
         )}
       </div>
     </div>

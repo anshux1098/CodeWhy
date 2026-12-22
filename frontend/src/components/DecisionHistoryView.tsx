@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import type { Repository, Decision, DecisionListItem, DecisionState, QuestionContext } from '../types';
 import { fetchRepositoryDecisionHistory, fetchRepositoryDecisions } from '../services/api';
 import { DecisionDrawer } from './DecisionDrawer';
@@ -13,12 +13,25 @@ import {
   Tag,
   ExternalLink,
   Search,
-  Filter,
   AlertCircle,
-  Loader2,
   AlertTriangle,
   GitBranch,
+  RotateCcw,
+  ArrowUpDown,
+  GitMerge,
+  Sparkles,
 } from 'lucide-react';
+
+type SortOrder = 'newest' | 'oldest' | 'state';
+
+const EMPTY_DECISIONS: DecisionListItem[] = [];
+
+const STATE_ORDER: Record<DecisionState, number> = {
+  ACTIVE: 0,
+  UNRESOLVED: 1,
+  REJECTED: 2,
+  SUPERSEDED: 3,
+};
 
 function entityDisplayName(ent: string): string {
   const colon = ent.lastIndexOf(':');
@@ -28,446 +41,877 @@ function entityDisplayName(ent: string): string {
   return ent;
 }
 
+function parseDateMs(value?: string | null): number | null {
+  if (!value) return null;
+  const parsed = new Date(value).getTime();
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function formatHistoryDate(value?: string | null): string {
+  if (!value) return 'date unknown';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return 'date unknown';
+  return parsed.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function getYearLabel(value?: string | null): string {
+  if (!value) return 'Undated';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return 'Undated';
+  return String(parsed.getFullYear());
+}
+
 interface DecisionHistoryViewProps {
   selectedRepo: Repository | null;
   questionContext: QuestionContext | null;
   onAskQuestion: () => void;
 }
 
+const FILTER_STATES: ReadonlyArray<'ALL' | DecisionState> = [
+  'ALL',
+  'ACTIVE',
+  'SUPERSEDED',
+  'REJECTED',
+  'UNRESOLVED',
+];
+
+const FILTER_LABELS: Record<'ALL' | DecisionState, string> = {
+  ALL: 'All',
+  ACTIVE: 'Active',
+  SUPERSEDED: 'Superseded',
+  REJECTED: 'Rejected',
+  UNRESOLVED: 'Needs Review',
+};
+
 export const DecisionHistoryView: React.FC<DecisionHistoryViewProps> = ({
   selectedRepo,
   questionContext,
   onAskQuestion,
 }) => {
-  const [allDecisions, setAllDecisions] = useState<DecisionListItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadState, setLoadState] = useState<{
+    key: string;
+    items: DecisionListItem[];
+    error: string | null;
+  }>({ key: '', items: [], error: null });
+  const [retryToken, setRetryToken] = useState(0);
 
-  // Filters
+  // Filters & sorting
   const [stateFilter, setStateFilter] = useState<'ALL' | DecisionState>('ALL');
   const [entityQuery, setEntityQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
+  const [dismissedQuestion, setDismissedQuestion] = useState<QuestionContext | null>(null);
 
-  // Selected decision for the shared drawer
-  const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(null);
+  // Selected decision scoped to current repository
+  const [selection, setSelection] = useState<{ repoId: string; id: string | null }>({
+    repoId: '',
+    id: null,
+  });
 
   const repoId = selectedRepo?.id ?? '';
-  const activeQuestion = repoId && questionContext?.repositoryId === repoId ? questionContext : null;
+  const scopedQuestion =
+    repoId && questionContext?.repositoryId === repoId ? questionContext : null;
+  const activeQuestion =
+    scopedQuestion && dismissedQuestion !== scopedQuestion ? scopedQuestion : null;
+  const selectedDecisionId = selection.repoId === repoId ? selection.id : null;
+  const setSelectedDecisionId = (id: string | null) => setSelection({ repoId, id });
+
+  const activeEntityId = activeQuestion?.response.entity?.id ?? null;
+  const hasInlineQuestionDecisions = Boolean(activeQuestion && !activeEntityId);
+  const inlineQuestionItems = useMemo<DecisionListItem[]>(() => {
+    if (!hasInlineQuestionDecisions || !activeQuestion) return [];
+    return activeQuestion.response.decisions.map(
+      (decision: Decision): DecisionListItem => ({
+        id: decision.id,
+        summary: decision.summary,
+        state: decision.state,
+        date: decision.effective_at,
+        source_url: decision.source.url,
+        entities: [],
+        supersedes: decision.supersedes,
+        superseded_by: decision.superseded_by,
+        rule: decision.rule,
+      }),
+    );
+  }, [hasInlineQuestionDecisions, activeQuestion]);
+
+  const requestKey =
+    repoId && !hasInlineQuestionDecisions
+      ? `${repoId}|${activeEntityId ?? 'all'}|${retryToken}`
+      : '';
 
   useEffect(() => {
+    if (!requestKey || !repoId) return;
+
     let cancelled = false;
-    setError(null);
-
-    if (!repoId) {
-      setAllDecisions([]);
-      setIsLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setIsLoading(true);
+    const keyForRequest = requestKey;
 
     const load = async (): Promise<DecisionListItem[]> => {
-      // No question yet: fall back to the full repository history.
-      if (!activeQuestion) {
-        const data = await fetchRepositoryDecisionHistory(repoId);
+      if (activeEntityId) {
+        const data = await fetchRepositoryDecisions(repoId, { entity_id: activeEntityId, limit: 200 });
         return data.items;
       }
-
-      const entityId = activeQuestion.response.entity?.id;
-      if (entityId) {
-        const data = await fetchRepositoryDecisions(repoId, { entity_id: entityId, limit: 200 });
-        return data.items;
-      }
-
-      return activeQuestion.response.decisions.map(
-        (decision: Decision): DecisionListItem => ({
-          id: decision.id,
-          summary: decision.summary,
-          state: decision.state,
-          date: decision.effective_at,
-          source_url: decision.source.url,
-          entities: [],
-          supersedes: decision.supersedes,
-          superseded_by: decision.superseded_by,
-          rule: decision.rule,
-        })
-      );
+      const data = await fetchRepositoryDecisionHistory(repoId);
+      return data.items;
     };
 
     load()
       .then((items) => {
-        if (!cancelled) setAllDecisions(items);
+        if (!cancelled) setLoadState({ key: keyForRequest, items, error: null });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : activeQuestion
-              ? 'Failed to load question-related decision history'
-              : 'Failed to load repository decision history'
-        );
-        setAllDecisions([]);
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        setLoadState({
+          key: keyForRequest,
+          items: [],
+          error:
+            err instanceof Error
+              ? err.message
+              : activeEntityId
+                ? 'Failed to load question-related decision history'
+                : 'Failed to load repository decision history',
+        });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [repoId, activeQuestion]);
+  }, [requestKey, repoId, activeEntityId]);
 
-  const displayedDecisions = allDecisions.filter((d) => {
-    if (stateFilter !== 'ALL' && d.state !== stateFilter) return false;
-    if (!entityQuery.trim()) return true;
+  const allDecisions = useMemo(
+    () =>
+      !repoId
+        ? EMPTY_DECISIONS
+        : hasInlineQuestionDecisions
+          ? inlineQuestionItems
+          : loadState.key === requestKey
+            ? loadState.items
+            : EMPTY_DECISIONS,
+    [repoId, hasInlineQuestionDecisions, inlineQuestionItems, loadState, requestKey],
+  );
+  const error =
+    !repoId || hasInlineQuestionDecisions || loadState.key !== requestKey ? null : loadState.error;
+  const isLoading = Boolean(requestKey) && loadState.key !== requestKey;
+
+  // Live state counts derived strictly from fetched API data
+  const stateCounts = useMemo(
+    () =>
+      allDecisions.reduce<Record<DecisionState, number>>(
+        (acc, d) => {
+          acc[d.state] = (acc[d.state] || 0) + 1;
+          return acc;
+        },
+        { ACTIVE: 0, SUPERSEDED: 0, REJECTED: 0, UNRESOLVED: 0 },
+      ),
+    [allDecisions],
+  );
+
+  const displayedDecisions = useMemo(() => {
     const q = entityQuery.toLowerCase().trim();
-    const matchesSummary = d.summary.toLowerCase().includes(q);
-    const matchesEntity = d.entities.some((e) => e.toLowerCase().includes(q));
-    const matchesId = d.id.toLowerCase().includes(q);
-    return matchesSummary || matchesEntity || matchesId;
-  });
+    const filtered = allDecisions.filter((d) => {
+      if (stateFilter !== 'ALL' && d.state !== stateFilter) return false;
+      if (!q) return true;
+      const matchesSummary = d.summary.toLowerCase().includes(q);
+      const matchesEntity = d.entities.some((e) => e.toLowerCase().includes(q));
+      const matchesId = d.id.toLowerCase().includes(q);
+      const matchesRule = d.rule ? d.rule.toLowerCase().includes(q) : false;
+      return matchesSummary || matchesEntity || matchesId || matchesRule;
+    });
 
-  const stateCounts = allDecisions.reduce<Record<string, number>>((acc, d) => {
-    acc[d.state] = (acc[d.state] || 0) + 1;
-    return acc;
-  }, {});
+    return [...filtered].sort((a, b) => {
+      if (sortOrder === 'state') {
+        const diff = (STATE_ORDER[a.state] ?? 99) - (STATE_ORDER[b.state] ?? 99);
+        if (diff !== 0) return diff;
+      }
+      const timeA = parseDateMs(a.date);
+      const timeB = parseDateMs(b.date);
+      if (timeA === null && timeB === null) return 0;
+      if (timeA === null) return 1;
+      if (timeB === null) return -1;
+      return sortOrder === 'oldest' ? timeA - timeB : timeB - timeA;
+    });
+  }, [allDecisions, stateFilter, entityQuery, sortOrder]);
 
+  // Count decisions per geological year stratum (pure memo, zero mutation in render)
+  const yearCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const d of displayedDecisions) {
+      const y = getYearLabel(d.date);
+      counts[y] = (counts[y] || 0) + 1;
+    }
+    return counts;
+  }, [displayedDecisions]);
+
+  const hasActiveFilters = stateFilter !== 'ALL' || entityQuery.trim().length > 0;
   const selectedDecisionItem = allDecisions.find((d) => d.id === selectedDecisionId);
 
+  const clearFilters = () => {
+    setStateFilter('ALL');
+    setEntityQuery('');
+  };
+
+  const getStateConfig = (state: DecisionState) => {
+    switch (state) {
+      case 'ACTIVE':
+        return {
+          containerClass: 'status-card-active',
+          badgeClass: 'status-badge-active',
+          accentColor: 'var(--emerald, var(--evidence-emerald))',
+          icon: <Check className="w-3 h-3 stroke-[2.5] status-icon-active" />,
+          label: 'Active',
+          summaryClass: 'text-[var(--text)] font-semibold',
+          dotClass: 'status-dot-active',
+        };
+      case 'SUPERSEDED':
+        return {
+          containerClass: 'status-card-superseded opacity-85 hover:opacity-100',
+          badgeClass: 'status-badge-superseded',
+          accentColor: 'var(--slate, var(--text-subtle))',
+          icon: <ArrowRight className="w-3 h-3 status-icon-superseded" />,
+          label: 'Superseded',
+          summaryClass: 'text-[var(--text-muted)] font-medium line-through',
+          dotClass: 'status-dot-superseded',
+        };
+      case 'REJECTED':
+        return {
+          containerClass: 'status-card-rejected',
+          badgeClass: 'status-badge-rejected',
+          accentColor: 'var(--rose, var(--refusal-rose))',
+          icon: <X className="w-3 h-3 stroke-[2.5] status-icon-rejected" />,
+          label: 'Rejected',
+          summaryClass: 'text-[var(--text)] font-semibold',
+          dotClass: 'status-dot-rejected',
+        };
+      case 'UNRESOLVED':
+        return {
+          containerClass: 'status-card-unresolved',
+          badgeClass: 'status-badge-unresolved',
+          accentColor: 'var(--amber, var(--rationale-amber))',
+          icon: <HelpCircle className="w-3 h-3 status-icon-unresolved" />,
+          label: 'Needs Review',
+          summaryClass: 'text-[var(--text)] font-semibold',
+          dotClass: 'status-dot-unresolved',
+        };
+      default:
+        return {
+          containerClass: 'bg-[var(--surface)] border border-[var(--border)]',
+          badgeClass: 'bg-[var(--surface-lowest)] text-[var(--text-muted)] border border-[var(--border)]',
+          accentColor: 'var(--secondary)',
+          icon: <Layers className="w-3 h-3 text-[var(--secondary-text,var(--secondary))]" />,
+          label: state,
+          summaryClass: 'text-[var(--text)] font-semibold',
+          dotClass: 'bg-[var(--secondary)]',
+        };
+    }
+  };
+
+  const statItems: Array<{
+    key: 'ALL' | DecisionState;
+    label: string;
+    value: number;
+    dotColor: string;
+  }> = [
+    { key: 'ALL', label: 'Total', value: allDecisions.length, dotColor: 'var(--primary)' },
+    {
+      key: 'ACTIVE',
+      label: 'Active',
+      value: stateCounts.ACTIVE,
+      dotColor: 'var(--emerald, var(--evidence-emerald))',
+    },
+    {
+      key: 'SUPERSEDED',
+      label: 'Superseded',
+      value: stateCounts.SUPERSEDED,
+      dotColor: 'var(--slate, var(--text-subtle))',
+    },
+    {
+      key: 'REJECTED',
+      label: 'Rejected',
+      value: stateCounts.REJECTED,
+      dotColor: 'var(--rose, var(--refusal-rose))',
+    },
+    {
+      key: 'UNRESOLVED',
+      label: 'Unresolved',
+      value: stateCounts.UNRESOLVED,
+      dotColor: 'var(--amber, var(--rationale-amber))',
+    },
+  ];
+
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] w-full bg-[#191628] text-[#F7ECE1] overflow-y-auto">
-      {/* Header Context Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 border-b border-[#CAC4CE]/20 bg-[#242038]">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-mono text-[#CAC4CE]">
-            Decision Lineage /
-          </span>
-          <span className="font-mono text-xs font-semibold text-[#F7ECE1] bg-[#161324] px-2 py-0.5 rounded border border-[#CAC4CE]/25 flex items-center gap-1.5">
-            <GitBranch className="w-3.5 h-3.5 text-[#9067C6]" />
-            {selectedRepo?.name || repoId}
-          </span>
-        </div>
+    <div className="flex flex-col min-h-[calc(100vh-4rem)] w-full bg-transparent text-[var(--text)]">
+      {/* Main Geological Strata Ledger */}
+      <div className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 space-y-6">
+        {/* Editorial Page Header */}
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border)]">
+          <div className="space-y-2.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-[0.18em] text-[var(--text-subtle)]">
+              <Layers className="w-3.5 h-3.5 text-[var(--primary-text,var(--primary))]" />
+              <span>Architectural Ledger</span>
+              {repoId && (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] normal-case tracking-normal font-medium text-[11px]">
+                    <GitBranch className="w-3 h-3 text-[var(--primary-text,var(--primary))]" />
+                    <span className="truncate max-w-[220px]">{selectedRepo?.name || repoId}</span>
+                  </span>
+                </>
+              )}
+            </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-[#CAC4CE]">
-          <span>
-            {displayedDecisions.length} decisions
-          </span>
-        </div>
-      </div>
+            <h1
+              className="text-3xl sm:text-4xl lg:text-[42px] leading-[1.08] tracking-tight text-[var(--text)] font-normal"
+              style={{ fontFamily: 'var(--font-serif)' }}
+            >
+              Decision{' '}
+              <span className="italic text-[var(--primary-text,var(--primary))]">Lineage</span>
+            </h1>
 
-      <div className="flex-1 p-4 sm:p-6 max-w-5xl mx-auto w-full space-y-4">
+            <p className="text-sm text-[var(--text-muted)] max-w-2xl leading-relaxed">
+              Verified geological record of architectural choices, rationale, and supersession events extracted from pull requests, commits, and discussions.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onAskQuestion}
+              className="dev-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--primary-text,var(--primary))]" />
+              <span>Ask in Workspace</span>
+            </button>
+          </div>
+        </header>
+
         {repoId && (
           <>
-            {/* Scoped Question Header, or the repo-wide default */}
-            {activeQuestion ? (
-              <div className="p-4 rounded-xl bg-[#242038] border border-[#CAC4CE]/20 space-y-2 shadow-sm">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#CAC4CE] font-semibold">
-                  History Scoped by Question:
-                </span>
-                <p className="text-xs sm:text-sm font-sans font-medium text-[#F7ECE1] leading-snug">
-                  "{activeQuestion.question}"
-                </p>
-                {activeQuestion.response.entity && (
-                  <div className="flex items-center gap-2 pt-0.5 text-xs font-mono text-[#CAC4CE]">
-                    <span>Target Entity:</span>
-                    <span className="px-2 py-0.5 rounded bg-[#161324] border border-[#CAC4CE]/25 text-[#C5B0E6] font-mono text-[11px]">
-                      {activeQuestion.response.entity.label}
+            {/* Architectural Hairline KPI Summary Strip */}
+            <section
+              aria-label="Decision counts by state"
+              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 rounded-2xl overflow-hidden border border-[var(--border)] bg-[var(--surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle,var(--border))]"
+            >
+              {statItems.map((stat) => {
+                const isSelected = stateFilter === stat.key;
+                return (
+                  <button
+                    key={stat.key}
+                    type="button"
+                    onClick={() => setStateFilter(stat.key)}
+                    aria-pressed={isSelected}
+                    className="relative flex flex-col items-start justify-between gap-2 px-4 py-3.5 text-left transition-colors cursor-pointer hover:bg-[var(--surface-raised)]"
+                    style={{
+                      backgroundColor: isSelected
+                        ? 'color-mix(in srgb, var(--primary) 8%, var(--surface-raised))'
+                        : undefined,
+                    }}
+                  >
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-0 bottom-0 h-[2px]"
+                        style={{ backgroundColor: 'var(--primary)' }}
+                      />
+                    )}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: stat.dotColor }}
+                      />
+                      <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[var(--text-subtle)] truncate">
+                        {stat.label}
+                      </span>
+                    </div>
+                    <span
+                      className="text-3xl leading-none text-[var(--text)] tabular-nums font-normal"
+                      style={{ fontFamily: 'var(--font-serif)' }}
+                    >
+                      {isLoading ? '—' : stat.value}
                     </span>
+                  </button>
+                );
+              })}
+            </section>
+
+            {/* Scoped Question Banner OR Repo-wide Ledger Notice */}
+            {activeQuestion ? (
+              <div
+                className="relative overflow-hidden p-4 sm:p-5 pl-6 rounded-2xl border border-[var(--border-strong)] flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--primary) 6%, var(--surface))',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-3.5 bottom-3.5 w-[3px] rounded-r-full"
+                  style={{ backgroundColor: 'var(--primary)' }}
+                />
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-semibold uppercase tracking-[0.16em] text-[var(--primary-text,var(--primary))]">
+                      <Sparkles className="w-3 h-3" />
+                      <span>History Scoped by Question</span>
+                    </span>
+                    {activeQuestion.response.entity && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] border border-[var(--border)] text-[var(--secondary-text,var(--secondary))] font-mono text-[11px]">
+                        <Tag className="w-3 h-3" />
+                        <span>{activeQuestion.response.entity.label}</span>
+                      </span>
+                    )}
                   </div>
-                )}
+                  <p
+                    className="text-lg sm:text-xl italic text-[var(--text)] leading-snug"
+                    style={{ fontFamily: 'var(--font-serif)' }}
+                  >
+                    "{activeQuestion.question}"
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setDismissedQuestion(scopedQuestion)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--surface-lowest)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text)] transition-colors shrink-0 cursor-pointer self-start"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Show all decisions</span>
+                </button>
               </div>
             ) : (
-              <div className="p-3.5 rounded-xl bg-[#242038] border border-[#CAC4CE]/20 text-xs font-mono text-[#CAC4CE] flex items-start gap-2.5 shadow-sm">
-                <Layers className="w-4 h-4 text-[#9067C6] shrink-0 mt-0.5" />
-                <div className="space-y-1.5">
+              <div className="px-4 py-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs text-[var(--text-muted)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <Layers className="w-4 h-4 text-[var(--primary-text,var(--primary))] shrink-0 mt-0.5 sm:mt-0" />
                   <p className="leading-relaxed">
                     Showing every decision recorded for{' '}
-                    <span className="text-[#F7ECE1]">{selectedRepo?.name || repoId}</span>. Ask a question in the
-                    Workspace to narrow the history to one entity.
+                    <span className="text-[var(--text)] font-medium font-mono">
+                      {selectedRepo?.name || repoId}
+                    </span>
+                    . Ask a question in the Workspace to narrow the history to one entity.
                   </p>
-                  <button
-                    type="button"
-                    onClick={onAskQuestion}
-                    className="text-[#C5B0E6] hover:text-[#F7ECE1] transition-colors cursor-pointer"
-                  >
-                    Ask about this repository →
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={onAskQuestion}
+                  className="text-xs font-mono text-[var(--primary-text,var(--primary))] hover:text-[var(--text)] transition-colors shrink-0 cursor-pointer self-start sm:self-auto"
+                >
+                  Ask about this repository →
+                </button>
               </div>
             )}
 
-            {/* Filters Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* State Filter Buttons */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="mr-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#CAC4CE]">
-                  <Filter className="w-3.5 h-3.5 text-[#9067C6]" /> State:
-                </span>
-                <div
-                  className="inline-flex items-center p-1 rounded-lg bg-[#242038] border border-[#CAC4CE]/20 gap-1"
-                  role="group"
-                  aria-label="Filter decisions by state"
-                >
-                  {(['ALL', 'ACTIVE', 'SUPERSEDED', 'REJECTED', 'UNRESOLVED'] as const).map((st) => {
-                    const isActive = stateFilter === st;
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => setStateFilter(st)}
-                        aria-pressed={isActive}
-                        data-state-filter={st}
-                        className={`filter-segment px-2.5 py-1 rounded-md text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer ${
-                          isActive
-                            ? 'bg-[#9067C6] text-white border border-[#9067C6] font-medium shadow-sm'
-                            : 'text-[#CAC4CE] hover:text-[#F7ECE1] hover:bg-[#322D4D] border border-transparent'
-                        }`}
-                      >
-                        <span>{st === 'ALL' ? 'All' : st}</span>
-                        {st !== 'ALL' && stateCounts[st] !== undefined && (
-                          <span
-                            className={`filter-segment-count text-[10px] px-1.5 py-0.2 rounded-full ${
-                              isActive
-                                ? 'bg-white/20 text-white font-semibold'
-                                : 'bg-[#161324] text-[#CAC4CE]'
-                            }`}
-                          >
-                            {stateCounts[st]}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+            {/* Toolbar: Segmented Filter + Search + Sort */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div
+                className="filter-segment-group"
+                role="group"
+                aria-label="Filter decisions by state"
+              >
+                {FILTER_STATES.map((st) => {
+                  const isActive = stateFilter === st;
+                  const count = st === 'ALL' ? allDecisions.length : stateCounts[st];
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStateFilter(st)}
+                      aria-pressed={isActive}
+                      data-state-filter={st}
+                      className="filter-segment cursor-pointer"
+                    >
+                      <span>{FILTER_LABELS[st]}</span>
+                      {!isLoading && (
+                        <span className="filter-segment-count tabular-nums">{count}</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Entity Filter Form */}
-              <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#CAC4CE]" />
-                <input
-                  type="text"
-                  value={entityQuery}
-                  onChange={(e) => setEntityQuery(e.target.value)}
-                  placeholder="Filter decisions"
-                  className="pl-8 pr-3 py-1.5 bg-[#161324] border border-[#CAC4CE]/25 rounded-lg text-xs font-mono text-[#F7ECE1] placeholder:text-[#CAC4CE]/65 focus:outline-none focus:border-[#9067C6] focus:ring-1 focus:ring-[#9067C6]/35 w-48 sm:w-56 transition-all"
-                />
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-subtle)]" />
+                  <input
+                    type="text"
+                    value={entityQuery}
+                    onChange={(e) => setEntityQuery(e.target.value)}
+                    placeholder="Search decisions..."
+                    aria-label="Filter decisions"
+                    className="dev-input w-full sm:w-56 lg:w-64 pl-9 pr-8 py-2 rounded-xl text-xs font-mono"
+                  />
+                  {entityQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setEntityQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-subtle)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--surface-lowest)] border border-[var(--border)] text-xs font-mono text-[var(--text-muted)] shrink-0">
+                  <ArrowUpDown className="w-3.5 h-3.5 text-[var(--secondary-text,var(--secondary))]" />
+                  <span className="sr-only">Sort decisions</span>
+                  <select
+                    value={sortOrder}
+                    onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+                    className="bg-transparent text-[var(--text)] focus:outline-none cursor-pointer"
+                  >
+                    <option value="newest" className="bg-[var(--surface)] text-[var(--text)]">
+                      Newest first
+                    </option>
+                    <option value="oldest" className="bg-[var(--surface)] text-[var(--text)]">
+                      Oldest first
+                    </option>
+                    <option value="state" className="bg-[var(--surface)] text-[var(--text)]">
+                      By state
+                    </option>
+                  </select>
+                </label>
               </div>
             </div>
 
-            {/* Invariant Rule Callout */}
-            <div className="p-3.5 rounded-xl bg-[#242038] border border-[#9067C6]/35 text-xs font-mono text-[#CAC4CE] flex items-start gap-2.5 shadow-sm">
-              <AlertTriangle className="w-4 h-4 text-[#9067C6] shrink-0 mt-0.5" />
-              <p className="leading-relaxed">
-                <strong className="text-[#F7ECE1] font-medium">Supersession Rule:</strong> A newer decision does not automatically supersede an older decision.
-                It is marked superseded only when corroborated by a documented lineage rule (e.g. revert commit or config key change).
+            {/* Supersession Rule Footnote */}
+            <div className="px-4 py-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border-subtle,var(--border))] text-[11px] font-mono text-[var(--text-subtle)] flex items-start gap-2.5 leading-relaxed">
+              <AlertTriangle className="w-3.5 h-3.5 text-[var(--primary-text,var(--primary))] shrink-0 mt-0.5" />
+              <p>
+                <strong className="text-[var(--text-muted)] font-semibold">Supersession Rule:</strong>{' '}
+                A newer decision does not automatically supersede an older one — it is marked superseded only when corroborated by a documented lineage rule (e.g. revert commit or config key change).
               </p>
             </div>
           </>
         )}
 
-        {/* Loading State */}
+        {/* Loading Skeleton */}
         {isLoading && (
-          <div className="py-16 flex flex-col items-center justify-center text-[#CAC4CE] gap-2">
-            <Loader2 className="w-6 h-6 animate-spin text-[#9067C6]" />
-            <p className="text-xs font-mono">Fetching chronological decision records...</p>
+          <div className="space-y-3 pl-8 relative animate-pulse" aria-busy="true" aria-label="Loading decisions">
+            <div className="absolute left-[11px] top-4 bottom-4 w-px bg-[var(--border)] pointer-events-none" />
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="relative">
+                <div className="absolute -left-[25px] top-5 w-2.5 h-2.5 rounded-full bg-[var(--surface-hover)]" />
+                <div className="rounded-xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="h-5 w-20 rounded-full bg-[var(--surface-hover)]" />
+                      <div className="h-4 w-28 rounded bg-[var(--surface-hover)]" />
+                    </div>
+                    <div className="h-4 w-24 rounded bg-[var(--surface-hover)]" />
+                  </div>
+                  <div className="h-4 w-5/6 rounded bg-[var(--surface-hover)]" />
+                  <div className="h-3.5 w-1/2 rounded bg-[var(--surface-hover)]" />
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
-        {/* Error State */}
+        {/* Error State with Retry */}
         {!isLoading && error && (
-          <div className="p-4 rounded-xl bg-[#242038] border border-[#f85149]/45 text-[#f85149] space-y-1">
-            <div className="flex items-center gap-2 font-medium text-xs">
-              <AlertCircle className="w-4 h-4 text-[#f85149]" />
-              <span>Failed to load decisions</span>
+          <div
+            className="p-5 rounded-2xl bg-[var(--surface)] border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            style={{ borderColor: 'color-mix(in srgb, var(--rose, var(--refusal-rose)) 45%, transparent)' }}
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-semibold text-sm text-[var(--rose-text,var(--refusal-rose))]">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Failed to load decisions</span>
+              </div>
+              <p className="text-xs font-mono text-[var(--text-muted)]">{error}</p>
             </div>
-            <p className="text-xs font-mono text-[#CAC4CE]">{error}</p>
+            <button
+              type="button"
+              onClick={() => setRetryToken((t) => t + 1)}
+              className="dev-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-mono font-medium shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
           </div>
         )}
 
-        {/* Empty State */}
+        {/* Empty / Zero-Matches State */}
         {!isLoading && !error && displayedDecisions.length === 0 && (
-          <div className="p-8 rounded-xl bg-[#242038] border border-[#CAC4CE]/20 text-center space-y-2">
-            <Layers className="w-6 h-6 text-[#8D86C9] mx-auto" />
-            <h3 className="text-sm font-semibold text-[#F7ECE1]">
-              {allDecisions.length === 0 ? 'No decisions recorded' : 'No decisions match filters'}
-            </h3>
-            <p className="text-xs font-mono text-[#CAC4CE]">
-              {allDecisions.length === 0
-                ? 'This repository has no recorded decisions yet.'
-                : 'No decisions match the current state or entity filter for this repository.'}
-            </p>
+          <div className="p-10 rounded-2xl bg-[var(--surface)] border border-dashed border-[var(--border)] text-center space-y-3">
+            <div className="w-11 h-11 rounded-2xl bg-[var(--surface-lowest)] border border-[var(--border)] flex items-center justify-center mx-auto text-[var(--secondary-text,var(--secondary))]">
+              <Layers className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3
+                className="text-xl text-[var(--text)] font-normal"
+                style={{ fontFamily: 'var(--font-serif)' }}
+              >
+                {allDecisions.length === 0 ? 'No decisions recorded' : 'No decisions match filters'}
+              </h3>
+              <p className="text-xs font-mono text-[var(--text-subtle)] max-w-md mx-auto">
+                {allDecisions.length === 0
+                  ? 'This repository has no recorded decisions yet.'
+                  : 'No decisions match the current state or entity filter for this repository.'}
+              </p>
+            </div>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="dev-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-mono font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[var(--primary-text,var(--primary))]" />
+                <span>Clear filters</span>
+              </button>
+            )}
           </div>
         )}
 
-        {/* Chronological Decisions List */}
+        {/* Results Meta Line */}
         {!isLoading && !error && displayedDecisions.length > 0 && (
-          <div className="relative pl-6 space-y-3">
-            {/* Visual Spine */}
-            <div className="absolute left-2.5 top-4 bottom-4 w-px bg-[#CAC4CE]/20 pointer-events-none" />
+          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-subtle)] px-1 tabular-nums">
+            <span>
+              Showing <strong className="text-[var(--text-muted)]">{displayedDecisions.length}</strong> of{' '}
+              <strong className="text-[var(--text-muted)]">{allDecisions.length}</strong>{' '}
+              {allDecisions.length === 1 ? 'decision' : 'decisions'}
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-[var(--primary-text,var(--primary))] hover:text-[var(--text)] transition-colors cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
 
-            {displayedDecisions.map((decision) => {
-              const renderStateConfig = () => {
-                switch (decision.state) {
-                  case 'ACTIVE':
-                    return {
-                      containerClass: 'bg-[#242038] border border-[#3fb950]/35 hover:border-[#3fb950]/70 status-card-active',
-                      badgeClass: 'bg-[#3fb950]/15 text-[#3fb950] border border-[#3fb950]/35 status-badge-active',
-                      icon: <Check className="w-3.5 h-3.5 text-[#3fb950] stroke-[2.5] status-icon-active" />,
-                      label: 'Active',
-                      summaryClass: 'text-[#F7ECE1] font-medium',
-                      dotClass: 'bg-[#3fb950] status-dot-active',
-                    };
-                  case 'SUPERSEDED':
-                    return {
-                      containerClass: 'bg-[#242038]/85 border border-[#CAC4CE]/20 hover:border-[#9067C6]/50 status-card-superseded',
-                      badgeClass: 'bg-[#CAC4CE]/15 text-[#CAC4CE] border border-[#CAC4CE]/35 status-badge-superseded',
-                      icon: <ArrowRight className="w-3.5 h-3.5 text-[#CAC4CE] status-icon-superseded" />,
-                      label: 'Superseded',
-                      summaryClass: 'text-[#CAC4CE] line-through decoration-[#CAC4CE]/60',
-                      dotClass: 'bg-[#CAC4CE] status-dot-superseded',
-                    };
-                  case 'REJECTED':
-                    return {
-                      containerClass: 'bg-[#242038] border border-[#f85149]/35 hover:border-[#f85149]/70 status-card-rejected',
-                      badgeClass: 'bg-[#f85149]/15 text-[#f85149] border border-[#f85149]/35 status-badge-rejected',
-                      icon: <X className="w-3.5 h-3.5 text-[#f85149] stroke-[2.5] status-icon-rejected" />,
-                      label: 'Rejected',
-                      summaryClass: 'text-[#F7ECE1]',
-                      dotClass: 'bg-[#f85149] status-dot-rejected',
-                    };
-                  case 'UNRESOLVED':
-                    return {
-                      containerClass: 'bg-[#242038] border border-[#e3b341]/35 hover:border-[#e3b341]/70 status-card-unresolved',
-                      badgeClass: 'bg-[#e3b341]/15 text-[#e3b341] border border-[#e3b341]/35 status-badge-unresolved',
-                      icon: <HelpCircle className="w-3.5 h-3.5 text-[#e3b341] status-icon-unresolved" />,
-                      label: 'Needs Review',
-                      summaryClass: 'text-[#F7ECE1]',
-                      dotClass: 'bg-[#e3b341] status-dot-unresolved',
-                    };
-                  default:
-                    return {
-                      containerClass: 'bg-[#242038] border border-[#CAC4CE]/20',
-                      badgeClass: 'bg-[#161324] text-[#CAC4CE] border border-[#CAC4CE]/25',
-                      icon: <Layers className="w-3.5 h-3.5 text-[#8D86C9]" />,
-                      label: decision.state,
-                      summaryClass: 'text-[#F7ECE1]',
-                      dotClass: 'bg-[#8D86C9]',
-                    };
-                }
-              };
+        {/* Geological Strata Provenance Spine */}
+        {!isLoading && !error && displayedDecisions.length > 0 && (
+          <div className="relative pl-8 space-y-3.5">
+            {/* Hairline copper -> verdigris vertical spine */}
+            <div
+              aria-hidden="true"
+              className="absolute left-[11px] top-4 bottom-4 w-px pointer-events-none"
+              style={{
+                background:
+                  'linear-gradient(180deg, color-mix(in srgb, var(--primary) 55%, transparent) 0%, color-mix(in srgb, var(--secondary) 38%, transparent) 55%, var(--border-subtle, var(--border)) 100%)',
+              }}
+            />
 
-              const style = renderStateConfig();
-              const visibleEntities = decision.entities;
+            {displayedDecisions.map((decision, index) => {
+              const style = getStateConfig(decision.state);
+              const isSelected = selectedDecisionId === decision.id;
+              const showYearHeader = sortOrder !== 'state';
+              const yearLabel = showYearHeader ? getYearLabel(decision.date) : null;
+              const prevYearLabel =
+                showYearHeader && index > 0
+                  ? getYearLabel(displayedDecisions[index - 1].date)
+                  : null;
+              const renderYearMarker = Boolean(yearLabel && yearLabel !== prevYearLabel);
 
               return (
-                <div key={decision.id} className="relative group">
-                  {/* Spine Node Dot */}
-                  <div
-                    className={`absolute -left-6 top-4 w-2.5 h-2.5 rounded-full ${style.dotClass} border border-[#191628] z-10`}
-                  />
-
-                  {/* Decision Row Card */}
-                  <div
-                    onClick={() => setSelectedDecisionId(decision.id)}
-                    className={`rounded-xl p-4 transition-all cursor-pointer shadow-sm ${style.containerClass}`}
-                  >
-                    {/* Header Row: State Badge, ID, Date, and Source Link */}
-                    <div className="flex flex-wrap items-center justify-between gap-2.5 mb-2">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-mono font-medium ${style.badgeClass}`}
-                        >
-                          {style.icon}
-                          <span>{style.label}</span>
-                        </span>
-
-                        {decision.rule && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#161324] text-[#CAC4CE] border border-[#CAC4CE]/25">
-                            Rule: {decision.rule}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2.5 text-xs font-mono text-[#CAC4CE]">
-                        <span className="flex items-center gap-1 text-[#CAC4CE]">
-                          <Calendar className="w-3.5 h-3.5 text-[#8D86C9]" />
-                          <span>{decision.date ? new Date(decision.date).toLocaleDateString() : 'date unknown'}</span>
-                        </span>
-
-                        {decision.source_url && (
-                          <a
-                            href={decision.source_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 text-[#C5B0E6] hover:text-[#F7ECE1] hover:underline"
-                            title="Open original pull request"
-                          >
-                            <GitPullRequest className="w-3.5 h-3.5" />
-                            <span>PR</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
+                <React.Fragment key={decision.id}>
+                  {renderYearMarker && yearLabel && (
+                    <div className="relative pt-6 first:pt-1 pb-2 flex items-baseline gap-3.5">
+                      <span
+                        aria-hidden="true"
+                        className="absolute -left-[26px] top-[34px] first:top-[14px] w-[11px] h-[11px] rounded-full bg-[var(--primary)] ring-4 ring-[var(--canvas)]"
+                        style={{
+                          boxShadow: '0 0 12px color-mix(in srgb, var(--primary) 45%, transparent)',
+                        }}
+                      />
+                      <span
+                        className="text-3xl sm:text-4xl leading-none tracking-tight text-[var(--text)] tabular-nums font-normal"
+                        style={{ fontFamily: 'var(--font-serif)' }}
+                      >
+                        {yearLabel}
+                      </span>
+                      <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[var(--text-subtle)] tabular-nums">
+                        {yearCounts[yearLabel] ?? 0}{' '}
+                        {(yearCounts[yearLabel] ?? 0) === 1 ? 'record' : 'records'}
+                      </span>
+                      <span className="flex-1 h-px bg-[var(--border)] self-center" />
                     </div>
+                  )}
 
-                    {/* Summary */}
-                    <p className={`text-xs sm:text-sm leading-relaxed ${style.summaryClass}`}>
-                      {decision.summary}
-                    </p>
+                  <div className="relative group">
+                    {/* Glowing semantic stratum node */}
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -left-[25px] top-5 w-2.5 h-2.5 rounded-full ${style.dotClass} ring-4 ring-[var(--canvas)] z-10 transition-transform duration-150 group-hover:scale-125`}
+                      style={{
+                        boxShadow: isSelected
+                          ? `0 0 0 2px var(--primary), 0 0 12px color-mix(in srgb, ${style.accentColor} 50%, transparent)`
+                          : `0 0 10px color-mix(in srgb, ${style.accentColor} 40%, transparent)`,
+                      }}
+                    />
 
-                    {/* Lineage & Entities Footer */}
-                    <div className="mt-2.5 pt-2 border-t border-[#CAC4CE]/15 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                      {/* Linked Entities */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {visibleEntities.length > 0 && (
-                          <>
-                            <Tag className="w-3 h-3 text-[#8D86C9]" />
-                            {visibleEntities.map((ent) => (
-                              <span
-                                key={ent}
-                                className="px-2 py-0.5 rounded bg-[#161324] text-[#C5B0E6] border border-[#CAC4CE]/20 text-[11px]"
-                              >
-                                {entityDisplayName(ent)}
-                              </span>
-                            ))}
-                          </>
-                        )}
+                    {/* Editorial Specimen Card */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedDecisionId(decision.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedDecisionId(decision.id);
+                        }
+                      }}
+                      className={`relative overflow-hidden rounded-xl border p-4 sm:p-5 pl-5 sm:pl-6 transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)] hover:-translate-y-0.5 ${style.containerClass} ${
+                        isSelected ? 'ring-2 ring-[var(--primary)]' : ''
+                      }`}
+                      style={{
+                        boxShadow: isSelected
+                          ? '0 0 0 1px var(--primary), 0 12px 32px color-mix(in srgb, var(--primary) 18%, transparent)'
+                          : undefined,
+                      }}
+                    >
+                      {/* Left-edge semantic specimen bar */}
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-0 top-3.5 bottom-3.5 w-[3px] rounded-r-full opacity-85 group-hover:opacity-100 transition-opacity"
+                        style={{ backgroundColor: style.accentColor }}
+                      />
+
+                      {/* Top Row: State Pill, Specimen ID Stamp, Rule, Date & Source PR */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold uppercase tracking-[0.08em] border ${style.badgeClass}`}
+                          >
+                            {style.icon}
+                            <span>{style.label}</span>
+                          </span>
+
+                          <span className="px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] border border-[var(--border)] text-[10px] font-mono text-[var(--text-subtle)] tabular-nums">
+                            {decision.id}
+                          </span>
+
+                          {decision.rule && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] border border-[var(--border)] text-[10px] font-mono text-[var(--secondary-text,var(--secondary))]">
+                              <GitMerge className="w-3 h-3 shrink-0" />
+                              <span>Rule: {decision.rule}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-3 text-[11px] font-mono text-[var(--text-subtle)] tabular-nums shrink-0">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-[var(--secondary-text,var(--secondary))]" />
+                            <span>{formatHistoryDate(decision.date)}</span>
+                          </span>
+
+                          {decision.source_url && (
+                            <a
+                              href={decision.source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] border border-[var(--border)] text-[var(--primary-text,var(--primary))] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors"
+                              title="Open original pull request"
+                            >
+                              <GitPullRequest className="w-3 h-3" />
+                              <span>PR</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Supersession Links */}
-                      <div className="flex items-center gap-3">
-                        {decision.supersedes && decision.supersedes.length > 0 && (
-                          <span className="text-[#CAC4CE] text-[11px]">
-                            Supersedes {decision.supersedes.length} earlier{' '}
-                            {decision.supersedes.length === 1 ? 'decision' : 'decisions'}
-                          </span>
-                        )}
+                      {/* Decision Summary Title */}
+                      <p
+                        className={`text-sm sm:text-[15px] leading-relaxed tracking-tight ${style.summaryClass}`}
+                        style={{
+                          fontFamily: 'var(--font-display)',
+                          textDecorationColor:
+                            decision.state === 'SUPERSEDED'
+                              ? 'color-mix(in srgb, var(--slate, var(--text-subtle)) 60%, transparent)'
+                              : undefined,
+                        }}
+                      >
+                        {decision.summary}
+                      </p>
 
-                        {decision.superseded_by && decision.superseded_by.length > 0 && (
-                          <span className="text-[#C5B0E6] text-[11px] flex items-center gap-1">
-                            <ArrowRight className="w-3 h-3" />
-                            <span>Replaced</span>
-                          </span>
-                        )}
+                      {/* Footer: Entity Pills + Clear Lineage Status + Inspect CTA */}
+                      <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle,var(--border))] flex flex-wrap items-center justify-between gap-2.5 text-[11px] font-mono">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {decision.entities.length > 0 && (
+                            <>
+                              <Tag className="w-3 h-3 text-[var(--secondary-text,var(--secondary))] shrink-0" />
+                              {decision.entities.slice(0, 6).map((ent) => (
+                                <span
+                                  key={ent}
+                                  title={ent}
+                                  className="px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] text-[var(--secondary-text,var(--secondary))] border border-[var(--border)] text-[11px]"
+                                >
+                                  {entityDisplayName(ent)}
+                                </span>
+                              ))}
+                              {decision.entities.length > 6 && (
+                                <span className="px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] text-[var(--text-subtle)] border border-[var(--border)] text-[10px] tabular-nums">
+                                  +{decision.entities.length - 6} more
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
 
-                        <span className="text-[#C5B0E6] hover:text-[#F7ECE1] font-medium flex items-center gap-1 transition-colors">
-                          <span>Details</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </span>
+                        <div className="flex flex-wrap items-center gap-3 shrink-0">
+                          {decision.supersedes && decision.supersedes.length > 0 && (
+                            <span
+                              className="text-[var(--text-muted)] text-[11px] tabular-nums"
+                              title={`Supersedes ${decision.supersedes.join(', ')}`}
+                            >
+                              {decision.supersedes.length === 1
+                                ? `Supersedes ${decision.supersedes[0]}`
+                                : `Supersedes ${decision.supersedes.length} earlier decisions`}
+                            </span>
+                          )}
+
+                          {decision.superseded_by && decision.superseded_by.length > 0 && (
+                            decision.state === 'SUPERSEDED' ? (
+                              <span
+                                className="inline-flex items-center gap-1 text-[var(--primary-text,var(--primary))] text-[11px] tabular-nums"
+                                title={`Replaced by ${decision.superseded_by.join(', ')}`}
+                              >
+                                <ArrowRight className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {decision.superseded_by.length === 1
+                                    ? `Replaced by ${decision.superseded_by[0]}`
+                                    : `Replaced by ${decision.superseded_by.length} decisions`}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--surface-lowest)] border border-[var(--border)] text-[var(--amber-text,var(--rationale-amber))] text-[11px] tabular-nums"
+                                title={`Recorded successor edge (${decision.superseded_by.join(', ')}) — click Inspect to review lineage`}
+                              >
+                                <GitMerge className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {decision.superseded_by.length === 1
+                                    ? `Successor: ${decision.superseded_by[0]}`
+                                    : `Successors: ${decision.superseded_by.length}`}
+                                </span>
+                              </span>
+                            )
+                          )}
+
+                          <span className="inline-flex items-center gap-1 text-[var(--secondary-text,var(--secondary))] group-hover:text-[var(--text)] font-medium transition-colors">
+                            <span>Inspect</span>
+                            <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                </React.Fragment>
               );
             })}
           </div>
         )}
       </div>
 
-      {/* Shared Decision Detail Drawer */}
+      {/* Shared Decision Specimen Drawer */}
       <DecisionDrawer
         decisionId={selectedDecisionId}
         onClose={() => setSelectedDecisionId(null)}
