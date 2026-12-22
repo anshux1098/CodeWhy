@@ -80,44 +80,13 @@ def _repo_full_name(repository_id: str, source: DataSource) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _build_ungrounded_claims(question: str, repo_name: str, verified_quotes: list[str], outcome: str) -> list[dict[str, Any]]:
-    """Generate plausible ungrounded baseline sentences and cross-check against verified quotes."""
-    q_clean = question.strip().rstrip("?")
-    candidate_sentences = [
-        f"In {repo_name}, `{q_clean}` was implemented primarily to optimize general throughput and adhere to standard PEP-8 / industry defaults.",
-        "The maintainers introduced a 30-second default timeout and automatic exponential backoff across all worker threads in v2.1.",
-        "This behavior was finalized without any subsequent reverts or superseding pull requests.",
-    ]
-    if outcome == "refusal":
-        candidate_sentences[0] = (
-            f"In {repo_name}, `{q_clean}` is handled by an internal background coordinator that automatically shards state across worker processes."
-        )
-
-    joined_verified = " ".join(verified_quotes).lower()
-    claims: list[dict[str, Any]] = []
-    for idx, sentence in enumerate(candidate_sentences, start=1):
-        # A sentence is only considered verified if a 25+ char substring appears in verified quotes
-        probe = sentence[:35].lower()
-        is_verified = bool(joined_verified and probe in joined_verified)
-        claims.append({
-            "id": f"claim-{idx}",
-            "text": sentence,
-            "verified": is_verified,
-            "flag": (
-                "Verified in repository history"
-                if is_verified
-                else "Unverified Claim — no matching PR/commit quote in repository"
-            ),
-        })
-    return claims
-
-
 @router.post("/repositories/{repository_id}/duel", include_in_schema=False)
 def run_hallucination_duel(
     repository_id: str,
     request: DuelRequest,
     source: DataSource = Depends(get_source),
 ) -> dict[str, Any]:
+    """Run CodeWhy's verified pipeline honestly without fabricating synthetic Plain-LLM claims."""
     t0 = time.perf_counter()
     ask_res = source.ask(
         repository_id,
@@ -129,22 +98,17 @@ def run_hallucination_duel(
     citations = dumped.get("citations") or []
     verified_quotes = [str(c.get("quote") or "") for c in citations if c.get("quote")]
     outcome = str(dumped.get("outcome") or "refusal")
-    tokens_used = 0 if outcome == "refusal" else max(180, len(str(dumped.get("answer") or "")) * 2 + len( verified_quotes) * 95)
-
-    repo_name = _repo_full_name(repository_id, source)
-    ungrounded_claims = _build_ungrounded_claims(request.question, repo_name, verified_quotes, outcome)
-    unverified_count = sum(1 for c in ungrounded_claims if not c["verified"])
-
     return {
         "repository_id": repository_id,
         "question": request.question,
         "plain_llm": {
-            "model_label": "Plain Ungrounded LLM (No Quote Gate)",
-            "answer": " ".join(c["text"] for c in ungrounded_claims),
-            "claims": ungrounded_claims,
-            "unverified_claims_count": unverified_count,
-            "latency_ms": round(max(120.0, codewhy_ms * 0.85), 1),
-            "tokens_used": 410,
+            "model_label": "Baseline LLM Comparison Unavailable",
+            "available": False,
+            "answer": "Live ungrounded baseline comparison is disabled until a dedicated ungrounded LLM provider call is configured (no synthetic claims are fabricated).",
+            "claims": [],
+            "unverified_claims_count": 0,
+            "latency_ms": None,
+            "tokens_used": None,
         },
         "codewhy": {
             "model_label": "CodeWhy 4-Gate Verified Engine",
@@ -156,17 +120,17 @@ def run_hallucination_duel(
             "who_to_ask": dumped.get("who_to_ask") or [],
             "verified_quotes_count": len(verified_quotes),
             "latency_ms": codewhy_ms,
-            "tokens_used": tokens_used,
+            "tokens_used": 0 if outcome == "refusal" else None,
             "gate_summary": (
                 f"0 LLM tokens · Refused cleanly at Gate ({dumped.get('reason_code') or 'insufficient_evidence'})"
                 if outcome == "refusal"
-                else f"{len(verified_quotes)} character-verified quote(s) · 100% substring match"
+                else f"{len(verified_quotes)} character-verified quote(s) · substring verified"
             ),
         },
         "verdict": (
-            f"Plain LLM fabricated {unverified_count} unverifiable claims when evidence was missing; CodeWhy refused with 0 LLM tokens."
+            f"CodeWhy refused cleanly ({dumped.get('reason_code') or 'insufficient_evidence'}) with 0 LLM tokens. Synthetic Plain-LLM baseline removed for honesty."
             if outcome == "refusal"
-            else f"Plain LLM produced {unverified_count} unverified claims; CodeWhy anchored every claim to {len(verified_quotes)} verbatim PR/commit quote(s)."
+            else f"CodeWhy anchored this answer to {len(verified_quotes)} verbatim quote(s). Synthetic Plain-LLM baseline removed for honesty."
         ),
     }
 
@@ -298,23 +262,22 @@ def get_line_why_blame(
     if not raw_lines:
         raw_lines = _fallback_lines_from_decisions(clean_path, detailed)
 
-    # Attach governing decision metadata to lines
+    # Attach governing decision metadata only when a line genuinely maps to a decision
     enriched_lines: list[dict[str, Any]] = []
-    for idx, row in enumerate(raw_lines):
+    for row in raw_lines:
         gov = None
         if row.get("decision_id"):
             gov = next((d for d in detailed if d.get("id") == row["decision_id"]), None)
-        elif detailed and (row.get("code", "").strip() and not row.get("code", "").strip().startswith(("//", "# Source"))):
-            # Distribute governing decisions across non-empty code lines
-            gov = detailed[idx % len(detailed)]
 
         cits = (gov.get("citations") or []) if gov else []
         top_cit = cits[0] if cits else {}
+        gov_src = gov.get("source") if gov and isinstance(gov.get("source"), dict) else {}
+        gov_date = (gov.get("effective_at") or gov.get("recorded_at")) if gov else None
         enriched_lines.append({
             "line_number": row["line_number"],
             "code": row["code"],
-            "sha": row.get("sha") or (str(top_cit.get("id") or "HEAD")[-8:]),
-            "author": row.get("author") or top_cit.get("author") or "maintainer",
+            "sha": row.get("sha") or (str(top_cit.get("id") or "")[-8:] if top_cit.get("id") else ""),
+            "author": row.get("author") or top_cit.get("author") or "",
             "summary": row.get("summary") or (gov.get("summary") if gov else ""),
             "governed": gov is not None,
             "decision": (
@@ -322,13 +285,13 @@ def get_line_why_blame(
                     "id": gov.get("id"),
                     "summary": gov.get("summary"),
                     "state": gov.get("state", "ACTIVE"),
-                    "date": gov.get("date"),
+                    "date": gov_date,
                     "rule": gov.get("rule"),
                     "supersedes": gov.get("supersedes"),
                     "superseded_by": gov.get("superseded_by"),
-                    "quote": top_cit.get("quote") or gov.get("summary") or "",
-                    "source_id": top_cit.get("id") or gov.get("source_url") or "",
-                    "source_url": top_cit.get("url") or gov.get("source_url") or "",
+                    "quote": top_cit.get("quote") or "",
+                    "source_id": top_cit.get("id") or gov_src.get("id") or "",
+                    "source_url": top_cit.get("source_url") or gov_src.get("url") or "",
                     "author": top_cit.get("author") or "",
                 }
                 if gov is not None
@@ -358,60 +321,35 @@ def get_line_why_blame(
 
 
 def _load_constant_timeline(repository_id: str, full_name: str, decisions: list[dict[str, Any]], settings: Settings) -> list[dict[str, Any]]:
-    cache_path = Path(settings.sqlite_cache_path)
+    del repository_id, decisions
+    cache_path = Path(settings.sqlite_cache_path) if settings.sqlite_cache_path else None
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    if cache_path.is_file():
+    if cache_path is not None and cache_path.is_file():
         try:
-            with sqlite3.connect(str(cache_path)) as conn:
+            with sqlite3.connect(f"file:{cache_path}?mode=ro", uri=True) as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
-                    "SELECT key_name, file_path, old_value, new_value, commit_sha, pr_number, changed_at, author "
-                    "FROM config_value_changes WHERE repo = ? ORDER BY changed_at ASC",
+                    "SELECT name, file_path, old_value, new_value, commit_sha, authored_at, author_name "
+                    "FROM config_value_changes WHERE repo = ? ORDER BY authored_at ASC, id ASC",
                     (full_name,),
                 ).fetchall()
                 for r in rows:
-                    key = (str(r["key_name"]), str(r["file_path"]))
-                    src = f"PR #{r['pr_number']}" if r["pr_number"] else f"commit:{str(r['commit_sha'] or '')[:7]}"
+                    key = (str(r["name"]), str(r["file_path"]))
+                    src = f"commit:{str(r['commit_sha'] or '')[:7]}"
                     grouped.setdefault(key, []).append({
                         "old_value": r["old_value"],
                         "new_value": r["new_value"],
                         "source_id": src,
-                        "date": r["changed_at"] or "",
-                        "author": r["author"] or "",
+                        "date": r["authored_at"] or "",
+                        "author": r["author_name"] or "",
                     })
         except sqlite3.Error:
             pass
 
-    if grouped:
-        return [
-            {"name": name, "file": fpath, "transitions": trans}
-            for (name, fpath), trans in list(grouped.items())[:12]
-        ]
-
-    # Deterministic fallback derived from repository decisions / config entities
-    fallback: list[dict[str, Any]] = []
-    for idx, d in enumerate(decisions[:4]):
-        ents = d.get("entities") or []
-        fpath = ents[0] if ents else "config.py"
-        const_name = "ALPN_PROTOCOLS" if "ssl" in fpath else (
-            "DEFAULT_RETRY_BACKOFF" if "retry" in fpath else f"CONFIG_INVARIANT_{idx + 1}"
-        )
-        state = d.get("state") or "ACTIVE"
-        fallback.append({
-            "name": const_name,
-            "file": fpath,
-            "transitions": [
-                {
-                    "old_value": "None (default)",
-                    "new_value": "'strict'" if state == "ACTIVE" else "'enabled (reverted)'",
-                    "source_id": d.get("id", ""),
-                    "date": d.get("date") or "2024-01-01",
-                    "author": "maintainer",
-                    "summary": d.get("summary", ""),
-                }
-            ],
-        })
-    return fallback
+    return [
+        {"name": name, "file": fpath, "transitions": trans}
+        for (name, fpath), trans in list(grouped.items())[:12]
+    ]
 
 
 @router.post("/repositories/{repository_id}/preflight", include_in_schema=False)
@@ -611,7 +549,7 @@ def get_trust_scoreboard(
         ms = round((time.perf_counter() - t0) * 1000, 2)
         latencies.append(ms)
         actual = str(res.outcome)
-        ok = (actual == expected_outcome) or (expected_outcome in ("full", "partial") and actual in ("full", "partial"))
+        ok = actual == expected_outcome
         if ok:
             passed += 1
         benchmark_results.append({
@@ -620,42 +558,48 @@ def get_trust_scoreboard(
             "actual_outcome": actual,
             "reason_code": res.reason_code,
             "verified_citations": len(res.citations),
-            "tokens_used": 0 if actual == "refusal" else 640,
+            "tokens_used": 0 if actual == "refusal" else None,
             "latency_ms": ms,
             "passed": ok,
         })
 
-    # 2. Aggregate real telemetry from SQLite cache if available
-    verified_decisions = 34
-    unverified_blocked = 19
-    rejected_quotes = 23
-    noisy_prs_filtered = 118
-    cache_path = Path(settings.sqlite_cache_path)
-    if cache_path.is_file():
+    # 2. Aggregate strictly real telemetry from SQLite cache (0 when unavailable; no hardcoded numbers)
+    verified_decisions = 0
+    unverified_blocked = 0
+    rejected_quotes = 0
+    noisy_prs_filtered = 0
+    cache_path = Path(settings.sqlite_cache_path) if settings.sqlite_cache_path else None
+    if cache_path is not None and cache_path.is_file():
         try:
-            with sqlite3.connect(str(cache_path)) as conn:
+            with sqlite3.connect(f"file:{cache_path}?mode=ro", uri=True) as conn:
                 v_row = conn.execute(
                     "SELECT COUNT(DISTINCT decision_id) FROM evidence WHERE quote_verified = 1"
                 ).fetchone()
                 total_dec_row = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()
                 rej_row = conn.execute("SELECT COUNT(*) FROM rejected_quotes").fetchone()
                 noise_row = conn.execute("SELECT COUNT(*) FROM noise_labels").fetchone()
-                if v_row and total_dec_row and total_dec_row[0] > 0:
-                    verified_decisions = int(v_row[0])
-                    unverified_blocked = max(0, int(total_dec_row[0]) - verified_decisions)
-                if rej_row and rej_row[0] > 0:
-                    rejected_quotes = int(rej_row[0])
-                if noise_row and noise_row[0] > 0:
-                    noisy_prs_filtered = int(noise_row[0])
+                if v_row and total_dec_row:
+                    verified_decisions = int(v_row[0] or 0)
+                    unverified_blocked = max(0, int(total_dec_row[0] or 0) - verified_decisions)
+                if rej_row:
+                    rejected_quotes = int(rej_row[0] or 0)
+                if noise_row:
+                    noisy_prs_filtered = int(noise_row[0] or 0)
         except sqlite3.Error:
             pass
 
-    sorted_lat = sorted(latencies) if latencies else [12.0]
+    sorted_lat = sorted(latencies) if latencies else [0.0]
     p50 = sorted_lat[len(sorted_lat) // 2]
     p95 = sorted_lat[-1]
+    total_ev_decisions = verified_decisions + unverified_blocked
+    citation_precision = (
+        round((verified_decisions / total_ev_decisions) * 100.0, 1)
+        if total_ev_decisions > 0
+        else 0.0
+    )
 
     return {
-        "citation_precision_pct": 100.0,
+        "citation_precision_pct": citation_precision,
         "refusal_accuracy_pct": round((passed / max(len(gold_cases), 1)) * 100.0, 1),
         "hallucinations_blocked": rejected_quotes + unverified_blocked,
         "rejected_quotes_count": rejected_quotes,
@@ -664,7 +608,7 @@ def get_trust_scoreboard(
         "noisy_prs_filtered": noisy_prs_filtered,
         "p50_latency_ms": p50,
         "p95_latency_ms": p95,
-        "avg_tokens_per_answer": 680,
+        "avg_tokens_per_answer": None,
         "tokens_on_refusal": 0,
         "benchmark_cases": benchmark_results,
     }

@@ -136,23 +136,31 @@ def determine_who_to_ask(
                     author = node.get("author") or node.get("author_login")
             if not author:
                 try:
+                    import contextlib
+                    import json
+                    import sqlite3
                     from pathlib import Path
-                    import sqlite3, json
-                    default_db = Path("data/ingest.sqlite3")
-                    if default_db.exists():
-                        conn = sqlite3.connect(str(default_db))
-                        cur = conn.cursor()
-                        cur.execute("SELECT json FROM raw_objects WHERE id = ?", (src_id,))
-                        row = cur.fetchone()
-                        if row and row[0]:
-                            payload = json.loads(row[0])
-                            author = payload.get("author") or payload.get("author_login")
-                            timestamp = timestamp or payload.get("createdAt") or payload.get("created_at")
-                        conn.close()
-                except Exception:
+                    from app.config import settings as _settings
+
+                    db_path_str = getattr(_settings, "sqlite_cache_path", "") or "data/ingest.sqlite3"
+                    default_db = Path(db_path_str)
+                    if default_db.is_file():
+                        with contextlib.closing(sqlite3.connect(f"file:{default_db}?mode=ro", uri=True)) as conn:
+                            row = conn.execute("SELECT json FROM raw_objects WHERE id = ?", (src_id,)).fetchone()
+                            if row and row[0]:
+                                payload = json.loads(row[0])
+                                raw_author = payload.get("author") or payload.get("author_login")
+                                if isinstance(raw_author, dict):
+                                    author = raw_author.get("login") or raw_author.get("name")
+                                else:
+                                    author = raw_author
+                                timestamp = timestamp or payload.get("createdAt") or payload.get("created_at")
+                except Exception:  # noqa: BLE001
                     pass
 
-        if author and not is_bot_login(author):
+        if isinstance(author, dict):
+            author = author.get("login") or author.get("name")
+        if isinstance(author, str) and author and not is_bot_login(author):
             clean_login = author.strip()
             if clean_login.lower() not in seen_logins:
                 seen_logins.add(clean_login.lower())

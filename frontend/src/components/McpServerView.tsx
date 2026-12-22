@@ -205,7 +205,7 @@ export const McpServerView: React.FC<McpServerViewProps> = ({ selectedRepo }) =>
     typeof window !== 'undefined'
       ? `${window.location.origin}/r/${encodeURIComponent(repoId)}/mcp`
       : `https://codewhy-ho8u.onrender.com/r/${encodeURIComponent(repoId)}/mcp`;
-  const previewAuthHref = `/mcp/authorize?${new URLSearchParams({
+  const previewAuthHref = `${cleanUrl}/mcp/authorize?${new URLSearchParams({
     redirect_uri: previewRedirectUri,
     state: 'browser-preview',
   }).toString()}`;
@@ -263,7 +263,14 @@ export const McpServerView: React.FC<McpServerViewProps> = ({ selectedRepo }) =>
   const handleTestLiveMcp = async () => {
     setIsTestingMcp(true);
     try {
-      const res = await fetch('/mcp', {
+      const targetUrl =
+        typeof window !== 'undefined' &&
+        (cleanUrl === window.location.origin ||
+          cleanUrl.startsWith('http://127.0.0.1:8000') ||
+          cleanUrl.startsWith('http://localhost:8000'))
+          ? '/mcp'
+          : endpointUrl;
+      const res = await fetch(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
@@ -272,7 +279,11 @@ export const McpServerView: React.FC<McpServerViewProps> = ({ selectedRepo }) =>
           method: 'tools/list',
         }),
       });
-      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${targetUrl}`);
+      }
+      const text = await res.text();
+      const data = JSON.parse(text);
       setLiveTestStatus('ok');
       setLiveTestOutput(JSON.stringify(data, null, 2));
     } catch (err) {
@@ -280,14 +291,9 @@ export const McpServerView: React.FC<McpServerViewProps> = ({ selectedRepo }) =>
       setLiveTestOutput(
         JSON.stringify(
           {
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              protocolVersion: '2024-11-05',
-              serverInfo: { name: 'codewhy-mcp', version: '0.3.0' },
-              tools: tools.map((t) => t.name),
-              note: err instanceof Error ? err.message : 'Tested against local definition',
-            },
+            error: 'Live MCP probe failed (no synthetic manifest returned).',
+            endpoint: endpointUrl,
+            detail: err instanceof Error ? err.message : String(err),
           },
           null,
           2,

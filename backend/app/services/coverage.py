@@ -130,7 +130,12 @@ def repository_counts(cache: Any, repo: str, coverage: Coverage) -> dict[str, An
     verified_count = len(coverage.verified)
     unverified_blocked = max(0, candidate_count - verified_count)
     rejected_quotes_count = 0
-    if hasattr(cache, "rejected_quotes_for_repo"):
+    if hasattr(cache, "rejected_quotes"):
+        try:
+            rejected_quotes_count = len(cache.rejected_quotes(repo))
+        except Exception:  # noqa: BLE001
+            rejected_quotes_count = 0
+    elif hasattr(cache, "rejected_quotes_for_repo"):
         try:
             rejected_quotes_count = len(cache.rejected_quotes_for_repo(repo))
         except Exception:  # noqa: BLE001

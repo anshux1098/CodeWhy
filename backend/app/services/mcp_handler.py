@@ -118,10 +118,27 @@ def handle_tool_call(source: Any, name: str, arguments: dict[str, Any]) -> dict[
 
     repo_id = str(arguments.get("repository_id") or "")
     if name == "codewhy_before_you_change":
-        files = [str(f) for f in (arguments.get("files") or [])]
+        files = [str(f) for f in (arguments.get("files") or []) if str(f).strip()]
+        if not files:
+            return {
+                "repository_id": repo_id,
+                "files_checked": 0,
+                "risk_level": "UNKNOWN",
+                "findings": [],
+                "who_to_ask": [],
+                "note": "No file paths supplied to audit.",
+            }
         if hasattr(source, "audit_files"):
             return source.audit_files(repo_id, files)
-        return {"repository_id": repo_id, "files_checked": len(files), "risk_level": "LOW", "decisions": []}
+        return {
+            "repository_id": repo_id,
+            "files_checked": len(files),
+            "risk_level": "UNKNOWN",
+            "available": False,
+            "findings": [],
+            "who_to_ask": [],
+            "note": "Pre-change file audit is unavailable on this data source (fixture mode).",
+        }
 
     if name == "codewhy_ask_why":
         res = source.ask(
@@ -131,9 +148,32 @@ def handle_tool_call(source: Any, name: str, arguments: dict[str, Any]) -> dict[
         return _dump(res)
 
     if name == "codewhy_who_to_ask":
+        entity_id = arguments.get("entity_id")
+        question = str(arguments.get("question") or "")
+        # Fast direct graph lookup when backed by a graph store (avoids wasting LLM calls).
+        store = getattr(source, "store", None)
+        if store is not None and hasattr(store, "get_decisions_for_entity"):
+            from app.services.who_to_ask import determine_who_to_ask
+
+            target_eid = str(entity_id) if entity_id else None
+            if not target_eid and question:
+                try:
+                    hits = _dump(source.search_entities(repo_id, question)).get("entities") or []
+                    if hits:
+                        target_eid = str(hits[0].get("id") or "")
+                except Exception:  # noqa: BLE001
+                    target_eid = None
+            if target_eid:
+                decs = store.get_decisions_for_entity(target_eid)
+                people = determine_who_to_ask(decs, store=store)
+                if people:
+                    return {
+                        "entity": store.get_node(target_eid) or {"id": target_eid},
+                        "who_to_ask": [p.model_dump(mode="json") for p in people],
+                    }
         res = source.ask(
             repo_id,
-            AskRequest(question=str(arguments.get("question") or ""), entity_id=arguments.get("entity_id")),
+            AskRequest(question=question, entity_id=entity_id),
         )
         data = _dump(res)
         return {
@@ -142,7 +182,10 @@ def handle_tool_call(source: Any, name: str, arguments: dict[str, Any]) -> dict[
         }
 
     if name == "codewhy_search_entities":
-        res = source.search_entities(repo_id, str(arguments.get("query") or ""))
+        q = str(arguments.get("query") or "").strip()
+        if not q:
+            return {"entities": [], "query": ""}
+        res = source.search_entities(repo_id, q)
         return _dump(res)
 
     raise ValueError(f"Unknown tool: {name}")

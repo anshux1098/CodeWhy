@@ -1303,6 +1303,15 @@ class SqliteCache:
         query += " ORDER BY id ASC"
         return list(self._connection.execute(query, tuple(params)))
 
+    def config_value_changes_for(self, repo: str) -> list[sqlite3.Row]:
+        """Return recorded config value transitions for a repository, oldest first."""
+        return list(
+            self._connection.execute(
+                "SELECT * FROM config_value_changes WHERE repo = ? ORDER BY authored_at ASC, id ASC",
+                (repo,),
+            )
+        )
+
     # -- extraction bookkeeping ------------------------------------------------
 
     def record_extraction_failure(

@@ -259,7 +259,13 @@ class CrossEncoderReranker(BaseReranker):
         logit = float(model.predict([(query, document)])[0])
         return self.calibrator.calibrate(logit)
 
-    def score_batch(self, query: str, documents: Sequence[str]) -> list[float]:
+    def score_batch(
+        self,
+        query: str,
+        documents: Sequence[str],
+        precomputed_sims: Optional[Sequence[float]] = None,
+    ) -> list[float]:
+        del precomputed_sims
         if not documents:
             return []
         model = self._get_model()

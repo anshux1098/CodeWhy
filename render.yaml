@@ -25,5 +25,11 @@ services:
         source: /api/*
         destination: https://codewhy-ho8u.onrender.com/api/:splat
       - type: rewrite
+        source: /mcp
+        destination: https://codewhy-ho8u.onrender.com/mcp
+      - type: rewrite
+        source: /mcp/authorize
+        destination: https://codewhy-ho8u.onrender.com/mcp/authorize
+      - type: rewrite
         source: /*
         destination: /index.html

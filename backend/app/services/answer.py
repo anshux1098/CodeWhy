@@ -702,7 +702,7 @@ def generate_answer(
                 "Claim-level NLI verification detected a potential contradiction between the generated answer and cited evidence."
             )
         if report.total_claims > 0 and report.entailment_rate < config.nli_min_answer_faithfulness:
-            entailment_factor = max(0.35, report.entailment_rate)
+            entailment_factor = max(0.0, report.entailment_rate)
             faithfulness_gaps.append(
                 f"Only {report.verified_claims}/{report.total_claims} answer claims were entailed by cited evidence "
                 f"(faithfulness={report.entailment_rate:.2f})."

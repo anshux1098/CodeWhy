@@ -635,11 +635,20 @@ class GraphDataSource:
         return {"repository_id": repository_id, "prompts": prompts[:limit]}
 
     def audit_files(self, repository_id: str, files: Sequence[str]) -> dict[str, Any]:
-        """Pre-flight architectural risk audit for a list of changed file paths (CI/PR bot)."""
+        """Pre-flight architectural risk audit for a list of changed file paths (CI/PR bot & MCP)."""
+        from app.services.who_to_ask import determine_who_to_ask
+
+        def _norm_path(raw: str) -> str:
+            cleaned = str(raw or "").strip().replace("\\", "/")
+            for prefix in ("a/", "b/", "./"):
+                if cleaned.startswith(prefix):
+                    cleaned = cleaned[len(prefix):]
+            return cleaned.lstrip("/")
+
         entities = self._require_repository(repository_id)
         ent_by_path: dict[str, dict[str, Any]] = {}
         for ent in entities:
-            p = str(ent.get("path") or ent.get("name") or "").strip()
+            p = _norm_path(str(ent.get("path") or ent.get("name") or ""))
             if p:
                 ent_by_path[p] = ent
 
@@ -647,14 +656,35 @@ class GraphDataSource:
         total_active = 0
         total_superseded_or_reverted = 0
         high_risk = 0
+        all_matched_decs: list[dict[str, Any]] = []
+
+        def _decision_brief(dec: dict[str, Any]) -> dict[str, Any]:
+            cits = dec.get("citations") or []
+            top_cit = cits[0] if cits and isinstance(cits[0], dict) else {}
+            if not top_cit and dec.get("id") and hasattr(self.store, "get_evidence_for_decision"):
+                try:
+                    ev_rows = self.store.get_evidence_for_decision(str(dec["id"])) or []
+                    if ev_rows and isinstance(ev_rows[0], dict):
+                        top_cit = ev_rows[0]
+                except Exception:  # noqa: BLE001
+                    top_cit = {}
+            return {
+                "id": dec.get("id", ""),
+                "summary": dec.get("summary", ""),
+                "state": dec.get("state", "ACTIVE"),
+                "date": dec.get("effective_at") or dec.get("recorded_at"),
+                "quote": top_cit.get("quote") or None,
+                "source_url": top_cit.get("source_url") or top_cit.get("url") or None,
+            }
+
         for fpath in files:
-            clean = str(fpath or "").strip()
+            clean = _norm_path(str(fpath or ""))
             if not clean:
                 continue
             ent = ent_by_path.get(clean)
             if ent is None:
                 ent = next(
-                    (e for p, e in ent_by_path.items() if p.endswith(f"/{clean}") or p == clean),
+                    (e for p, e in ent_by_path.items() if p.endswith(f"/{clean}") or clean.endswith(f"/{p}") or p == clean),
                     None,
                 )
             if ent is None:
@@ -663,15 +693,17 @@ class GraphDataSource:
                     "risk": "LOW",
                     "decision_count": 0,
                     "active_decisions": [],
+                    "reverted_or_superseded_decisions": [],
                     "unresolved_conflicts": 0,
                 })
                 continue
 
             decs = self.store.get_decisions_for_entity(ent.get("id", ""))
+            all_matched_decs.extend(decs)
             active = [d for d in decs if str(d.get("state") or "ACTIVE") == "ACTIVE"]
             sup_or_rev = [
                 d for d in decs
-                if str(d.get("state") or "") in ("SUPERSEDED", "REVERTED")
+                if str(d.get("state") or "") in ("SUPERSEDED", "REVERTED", "REJECTED")
             ]
             unresolved = [d for d in decs if str(d.get("state") or "") == "UNRESOLVED"]
             total_active += len(active)
@@ -680,7 +712,7 @@ class GraphDataSource:
             if unresolved or (active and sup_or_rev) or len(active) >= 2:
                 risk = "HIGH"
                 high_risk += 1
-            elif active:
+            elif active or sup_or_rev:
                 risk = "MEDIUM"
             else:
                 risk = "LOW"
@@ -689,18 +721,20 @@ class GraphDataSource:
                 "entity_id": ent.get("id", ""),
                 "risk": risk,
                 "decision_count": len(decs),
-                "active_decisions": [
-                    {
-                        "id": d.get("id", ""),
-                        "summary": d.get("summary", ""),
-                        "state": d.get("state", "ACTIVE"),
-                    }
-                    for d in active[:5]
-                ],
+                "active_decisions": [_decision_brief(d) for d in active[:5]],
+                "reverted_or_superseded_decisions": [_decision_brief(d) for d in sup_or_rev[:5]],
                 "unresolved_conflicts": len(unresolved),
             })
 
-        overall_risk = "HIGH" if high_risk > 0 else ("MEDIUM" if total_active > 0 else "LOW")
+        who_to_ask: list[dict[str, Any]] = []
+        if all_matched_decs:
+            try:
+                people = determine_who_to_ask(all_matched_decs, store=self.store)
+                who_to_ask = [p.model_dump(mode="json") for p in people]
+            except Exception:  # noqa: BLE001
+                who_to_ask = []
+
+        overall_risk = "HIGH" if high_risk > 0 else ("MEDIUM" if (total_active > 0 or total_superseded_or_reverted > 0) else "LOW")
         return {
             "repository_id": repository_id,
             "risk_level": overall_risk,
@@ -708,6 +742,7 @@ class GraphDataSource:
             "superseded_or_reverted_count": total_superseded_or_reverted,
             "audited_files": len(findings),
             "high_risk_files": high_risk,
+            "who_to_ask": who_to_ask,
             "findings": findings,
         }
 
