@@ -16,7 +16,9 @@ from app.local.engine import (
     line_why,
     sync_rules_file,
 )
+from app.local.ide_setup import setup_ide_configs
 from app.local.mcp_server import serve_stdio
+from app.local.pr_comment import build_pr_comment
 from app.local.scanner import DEFAULT_MAX_COMMITS, find_repo_root, scan_repository
 
 
@@ -251,6 +253,47 @@ def _cmd_sync_rules(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pr_comment(args: argparse.Namespace) -> int:
+    root = find_repo_root(Path(args.repo))
+    res = build_pr_comment(
+        root,
+        base_ref=args.base,
+        files=args.files if args.files else None,
+        always=bool(args.always),
+        max_commits=args.max_commits,
+    )
+    if args.out:
+        Path(args.out).write_text(res["markdown"], encoding="utf-8")
+    if args.json:
+        _print_json({k: v for k, v in res.items() if k != "result"})
+    elif res["markdown"]:
+        sys.stdout.write(res["markdown"])
+    if res["verdict"] == "STOP" and not args.no_fail:
+        return 2
+    return 0
+
+
+def _cmd_setup_ide(args: argparse.Namespace) -> int:
+    root = find_repo_root(Path(args.repo))
+    clients = args.clients or ["claude", "cursor", "vscode"]
+    res = setup_ide_configs(
+        root,
+        clients=clients,
+        command=args.command_bin,
+        with_claude_hook=bool(args.with_hook),
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        _print_json(res)
+        return 0
+    verb = "Would write" if res["dry_run"] else "Configured"
+    for cfg in res["configs"]:
+        print(f"{verb} {cfg['server']} MCP config for {cfg['client']}: {cfg['path']}")
+    if res["claude_hook"]:
+        print(f"{verb} Claude Code PreToolUse hook: {res['claude_hook']}")
+    return 0
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo))
     return serve_stdio(root)
@@ -311,6 +354,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--file", default="AGENTS.md", help="Target markdown file (default: AGENTS.md)")
     p_sync.add_argument("--dry-run", action="store_true", help="Print the managed block without writing")
     p_sync.set_defaults(func=_cmd_sync_rules)
+
+    p_pr = sub.add_parser("pr-comment", help="Generate zero-noise GitHub PR guardrail comment markdown")
+    _add_common(p_pr)
+    p_pr.add_argument("--base", default="origin/main", help="Base git ref to diff against (default: origin/main)")
+    p_pr.add_argument("--files", nargs="*", help="Optional explicit file list instead of git diff")
+    p_pr.add_argument("--out", default="", help="Optional output file path for the Markdown comment")
+    p_pr.add_argument("--always", action="store_true", help="Emit comment even when verdict is CLEAR")
+    p_pr.add_argument("--no-fail", action="store_true", help="Exit 0 even when verdict is STOP")
+    p_pr.set_defaults(func=_cmd_pr_comment)
+
+    p_ide = sub.add_parser("setup-ide", help="One-command slim MCP & optional Claude PreToolUse hook setup")
+    p_ide.add_argument("--repo", default=".", help="Path inside target git repository (default: .)")
+    p_ide.add_argument("--clients", nargs="*", help="Subset of: claude cursor vscode antigravity")
+    p_ide.add_argument("--command-bin", default="codewhy", help="MCP binary command (default: codewhy)")
+    p_ide.add_argument("--with-hook", action="store_true", help="Also install Claude Code PreToolUse hook in .claude/settings.json")
+    p_ide.add_argument("--dry-run", action="store_true", help="Preview without writing files")
+    p_ide.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_ide.set_defaults(func=_cmd_setup_ide)
 
     p_mcp = sub.add_parser("mcp", help="Start the slim zero-dependency local MCP server over stdio")
     p_mcp.add_argument("--repo", default=".", help="Path inside target git repository (default: .)")

@@ -257,3 +257,49 @@ def test_sync_rules_is_idempotent_and_preserves_custom_notes(tmp_path: Path) -> 
     assert content_2 == content_1
     assert content_2.count(SYNC_START) == 1
 
+
+def test_pr_comment_silent_on_clear_and_renders_markdown_on_stop(tmp_path: Path) -> None:
+    from app.local.pr_comment import PR_COMMENT_MARKER, build_pr_comment
+
+    repo = _make_sample_repo(tmp_path)
+
+    # Clean file -> silent (zero-noise) unless always=True
+    clear = build_pr_comment(repo, files=["utils.py"], diff_text="")
+    assert clear["verdict"] == "CLEAR"
+    assert clear["should_comment"] is False
+    assert clear["markdown"] == ""
+
+    # Reverted file -> renders CodeRabbit-style Markdown with marker & Who to ask
+    stop = build_pr_comment(repo, files=["retry.py"], diff_text="")
+    assert stop["verdict"] == "STOP"
+    assert stop["should_comment"] is True
+    assert PR_COMMENT_MARKER in stop["markdown"]
+    assert "retry.py" in stop["markdown"]
+    assert "Lena Maintainer" in stop["markdown"]
+
+
+def test_setup_ide_merges_configs_and_claude_hook_idempotently(tmp_path: Path) -> None:
+    from app.local.ide_setup import setup_ide_configs
+
+    repo = _make_sample_repo(tmp_path)
+    # Pre-existing MCP server should be preserved
+    (repo / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "echo"}}}),
+        encoding="utf-8",
+    )
+
+    res = setup_ide_configs(repo, clients=["claude", "cursor", "vscode"], with_claude_hook=True)
+    assert len(res["configs"]) == 3
+    mcp_data = json.loads((repo / ".mcp.json").read_text(encoding="utf-8"))
+    assert "other" in mcp_data["mcpServers"]
+    assert mcp_data["mcpServers"]["codewhy-local"]["args"] == ["mcp", "--repo", "."]
+
+    vscode_data = json.loads((repo / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+    assert vscode_data["servers"]["codewhy-local"]["type"] == "stdio"
+
+    # Second run is idempotent (no duplicate hook entries)
+    setup_ide_configs(repo, clients=["claude"], with_claude_hook=True)
+    claude_settings = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert len(claude_settings["hooks"]["PreToolUse"]) == 1
+
+
