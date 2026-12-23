@@ -187,3 +187,73 @@ def test_cli_hook_pre_edit_silent_on_clear_and_warns_on_stop(tmp_path: Path, mon
     monkeypatch.setattr(sys, "stderr", err_block)
     assert cli_main(["hook-pre-edit", "--repo", str(repo), "--block"]) == 2
     assert "STOP" in err_block.getvalue()
+
+
+def test_ghost_diff_catches_reintroduced_reverted_constant(tmp_path: Path) -> None:
+    repo = _make_sample_repo(tmp_path)
+    # Proposed diff re-introduces the exact reverted assignment `MAX_RETRIES = 6`
+    proposed_diff = (
+        "--- a/retry.py\n"
+        "+++ b/retry.py\n"
+        "@@ -1 +1 @@\n"
+        "-MAX_RETRIES = 3\n"
+        "+MAX_RETRIES = 6\n"
+    )
+    res = check_before_edit(repo, diff_text=proposed_diff)
+    assert res["verdict"] == "STOP"
+    assert res["ghost_diff_hits"] >= 1
+    assert any("[GHOST DIFF" in r for r in res["findings"][0]["reasons"])
+    assert "MAX_RETRIES=6" in res["findings"][0]["ghost_diff_matches"][0]["matched_assignments"]
+
+
+def test_closed_unmerged_pr_surfaces_in_check_and_tried(tmp_path: Path) -> None:
+    from app.local.scanner import INDEX_REL_PATH, scan_repository
+
+    repo = _make_sample_repo(tmp_path)
+    index = scan_repository(repo, save=True)
+    # Inject a simulated closed-unmerged PR (as returned by `gh pr list --state closed`)
+    index["closed_prs"] = [
+        {
+            "number": 214,
+            "title": "Add Redis caching layer to utils",
+            "author": "dev1",
+            "closed_at": "2026-11-02T10:00:00Z",
+            "url": "https://github.com/example/sample/pull/214",
+            "quote": "Closed: Redis adds ops overhead we do not want in the local client.",
+            "files": ["utils.py"],
+        }
+    ]
+    (repo / INDEX_REL_PATH).write_text(json.dumps(index, indent=2), encoding="utf-8")
+
+    # `utils.py` now triggers WARN via closed/rejected PR
+    res = check_before_edit(repo, files=["utils.py"])
+    assert res["verdict"] == "WARN"
+    assert res["findings"][0]["closed_prs"][0]["number"] == 214
+    assert any("[CLOSED PR #214]" in r for r in res["findings"][0]["reasons"])
+
+    # `check_if_tried` returns PREVIOUSLY_REJECTED_PR
+    tried = check_if_tried(repo, "Redis caching layer")
+    assert tried["verdict"] == "PREVIOUSLY_REJECTED_PR"
+    assert tried["closed_pr_matches"][0]["number"] == 214
+
+
+def test_sync_rules_is_idempotent_and_preserves_custom_notes(tmp_path: Path) -> None:
+    from app.local.engine import SYNC_END, SYNC_START, sync_rules_file
+
+    repo = _make_sample_repo(tmp_path)
+    agents_file = repo / "AGENTS.md"
+    agents_file.write_text("# My Team Notes\n\nAlways run pytest.\n", encoding="utf-8")
+
+    first = sync_rules_file(repo, target_filename="AGENTS.md")
+    assert first["action"] == "appended"
+    content_1 = agents_file.read_text(encoding="utf-8")
+    assert "Always run pytest." in content_1
+    assert SYNC_START in content_1 and SYNC_END in content_1
+    assert "keep-auth-check" in content_1
+
+    second = sync_rules_file(repo, target_filename="AGENTS.md")
+    assert second["action"] == "updated"
+    content_2 = agents_file.read_text(encoding="utf-8")
+    assert content_2 == content_1
+    assert content_2.count(SYNC_START) == 1
+

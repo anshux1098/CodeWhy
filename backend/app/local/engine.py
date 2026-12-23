@@ -6,6 +6,7 @@ import re
 import subprocess
 from typing import Any, Sequence
 
+from app.local.ghost_diff import find_ghost_diff_matches
 from app.local.pins import load_pin_rules, match_pin_rules, normalize_rel_path
 from app.local.scanner import (
     DEFAULT_MAX_COMMITS,
@@ -116,8 +117,10 @@ def check_before_edit(
         }
 
     reverts = index.get("reverts") or []
+    closed_prs = index.get("closed_prs") or []
     scars = index.get("defensive_comments") or []
     files_meta: dict[str, dict[str, Any]] = index.get("files") or {}
+    ghost_matches = find_ghost_diff_matches(diff_text, reverts) if diff_text else []
 
     findings: list[dict[str, Any]] = []
     owner_scores: dict[str, dict[str, Any]] = {}
@@ -129,6 +132,11 @@ def check_before_edit(
         matched_reverts = [
             rev for rev in reverts
             if any(_match_path(rf, f) for rf in (rev.get("files") or []))
+        ]
+        matched_ghosts = [g for g in ghost_matches if _match_path(g.get("file", ""), f)]
+        matched_closed_prs = [
+            pr for pr in closed_prs
+            if any(_match_path(pf, f) for pf in (pr.get("files") or []))
         ]
         matched_scars = [s for s in scars if _match_path(s.get("file", ""), f)]
 
@@ -153,18 +161,23 @@ def check_before_edit(
         file_verdict = "CLEAR"
         reasons: list[str] = []
 
-        if any(p.severity == "stop" for p in matched_pins):
+        if any(p.severity == "stop" for p in matched_pins) or matched_ghosts or matched_reverts:
             file_verdict = "STOP"
-        elif matched_reverts:
-            file_verdict = "STOP"
-        elif matched_pins or matched_scars or is_hotspot:
+        elif matched_pins or matched_closed_prs or matched_scars or is_hotspot:
             file_verdict = "WARN"
 
         for p in matched_pins:
             reasons.append(f"[PIN:{p.id}] {p.reason}" + (f" (owner: {p.owner})" if p.owner else ""))
+        for g in matched_ghosts[:3]:
+            hits = ", ".join(g["matched_assignments"] or g["matched_symbols"][:4])
+            reasons.append(
+                f"[GHOST DIFF {g['revert_sha']}] Your diff re-introduces reverted code ({hits}): {g['quote']}"
+            )
         for rev in matched_reverts[:3]:
             pr_part = f" (PR #{rev['pr_number']})" if rev.get("pr_number") else ""
             reasons.append(f"[REVERT {rev['sha']}{pr_part}] {rev['quote']}")
+        for pr in matched_closed_prs[:3]:
+            reasons.append(f"[CLOSED PR #{pr['number']}] {pr['title']} — {pr['quote']}")
         for sc in matched_scars[:3]:
             reasons.append(f"[SCAR L{sc['line']}] {sc['quote']}")
         if is_hotspot:
@@ -182,7 +195,9 @@ def check_before_edit(
                 "verdict": file_verdict,
                 "reasons": reasons,
                 "pins": [p.to_dict() for p in matched_pins],
+                "ghost_diff_matches": matched_ghosts[:5],
                 "reverts": matched_reverts[:5],
+                "closed_prs": matched_closed_prs[:5],
                 "defensive_comments": matched_scars[:5],
                 "fix_commits": fix_count,
                 "total_commits": total_commits,
@@ -198,6 +213,7 @@ def check_before_edit(
         "repo": index["repo_name"],
         "verdict": overall,
         "files_checked": len(target_files),
+        "ghost_diff_hits": len(ghost_matches),
         "findings": findings,
         "who_to_ask": who_to_ask,
     }
@@ -249,6 +265,14 @@ def check_if_tried(
             pinned_matches.append({**p.to_dict(), "_score": sc})
     pinned_matches.sort(key=lambda r: r["_score"], reverse=True)
 
+    closed_pr_matches: list[dict[str, Any]] = []
+    for pr in index.get("closed_prs") or []:
+        hay = f"{pr.get('title', '')} {pr.get('quote', '')} {' '.join(pr.get('files') or [])}"
+        sc = _score(hay)
+        if sc > 0:
+            closed_pr_matches.append({**pr, "_score": sc})
+    closed_pr_matches.sort(key=lambda r: (r["_score"], r.get("closed_at", "")), reverse=True)
+
     commit_matches: list[dict[str, Any]] = []
     for c in index.get("commits") or []:
         if c.get("is_revert"):
@@ -269,6 +293,8 @@ def check_if_tried(
 
     if reverted_matches:
         verdict = "PREVIOUSLY_REVERTED"
+    elif closed_pr_matches:
+        verdict = "PREVIOUSLY_REJECTED_PR"
     elif pinned_matches:
         verdict = "GOVERNED_BY_PIN"
     elif commit_matches or comment_matches:
@@ -285,6 +311,7 @@ def check_if_tried(
         "tokens": sorted(set(tokens)),
         "verdict": verdict,
         "reverted_matches": _clean(reverted_matches, 5),
+        "closed_pr_matches": _clean(closed_pr_matches, 5),
         "pinned_matches": _clean(pinned_matches, 5),
         "commit_matches": _clean(commit_matches, 8),
         "comment_matches": _clean(comment_matches, 5),
@@ -398,6 +425,93 @@ def build_onboard_brief(
         "pinned_rules": [p.to_dict() for p in pin_rules],
         "reverts_count": len(index.get("reverts") or []),
         "recent_reverts": (index.get("reverts") or [])[:5],
+        "closed_prs_count": len(index.get("closed_prs") or []),
+        "recent_closed_prs": (index.get("closed_prs") or [])[:5],
         "hotspot_files": hotspots,
         "defensive_comments_count": len(index.get("defensive_comments") or []),
+    }
+
+
+SYNC_START = "<!-- codewhy:start -->"
+SYNC_END = "<!-- codewhy:end -->"
+
+
+def render_sync_rules_block(
+    repo_root: Path,
+    max_commits: int = DEFAULT_MAX_COMMITS,
+) -> str:
+    """Render a compact, zero-noise managed Markdown section for AGENTS.md / CLAUDE.md."""
+    brief = build_onboard_brief(repo_root, max_commits=max_commits)
+    lines: list[str] = [
+        SYNC_START,
+        f"## CodeWhy Auto-Synced Guardrails (`{brief['repo']}` @ `{brief['head_sha']}`)",
+        "",
+        "- Before editing scarred or unfamiliar files, run `codewhy check --files <path>` (or MCP `check_before_edit`).",
+    ]
+    if brief["pinned_rules"]:
+        lines.append("")
+        lines.append("### Pinned Team Rules (`.codewhy.yaml`)")
+        for r in brief["pinned_rules"][:8]:
+            owner = f" — ask `{r['owner']}`" if r.get("owner") else ""
+            lines.append(f"- **[{r['severity'].upper()}] `{r['id']}`** ({', '.join(r['paths'])}): {r['reason']}{owner}")
+
+    if brief["recent_reverts"]:
+        lines.append("")
+        lines.append("### Past Reverts (Do Not Re-Introduce Without Reviewing)")
+        for rev in brief["recent_reverts"][:6]:
+            files_part = f" (`{', '.join((rev.get('files') or [])[:3])}`)" if rev.get("files") else ""
+            lines.append(f"- **`{rev['sha']}`** ({rev['date'][:10]}): {rev['subject']}{files_part}")
+
+    if brief["recent_closed_prs"]:
+        lines.append("")
+        lines.append("### Closed / Rejected PRs")
+        for pr in brief["recent_closed_prs"][:5]:
+            lines.append(f"- **PR #{pr['number']}**: {pr['title']} — _{pr['quote']}_")
+
+    if brief["hotspot_files"]:
+        lines.append("")
+        lines.append("### High-Churn Bug-Fix Hotspots")
+        for h in brief["hotspot_files"][:6]:
+            owner = f" (owner: {h['top_owner']})" if h.get("top_owner") else ""
+            lines.append(f"- `{h['file']}` — {h['fix_commits']} fix commit(s){owner}")
+
+    lines.append(SYNC_END)
+    return "\n".join(lines) + "\n"
+
+
+def sync_rules_file(
+    repo_root: Path,
+    target_filename: str = "AGENTS.md",
+    max_commits: int = DEFAULT_MAX_COMMITS,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Idempotently insert or update the managed CodeWhy guardrail block in AGENTS.md / CLAUDE.md."""
+    root = find_repo_root(repo_root)
+    target = (root / target_filename).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"Target file escapes repository root: {target_filename}")
+
+    block = render_sync_rules_block(root, max_commits=max_commits).rstrip("\n")
+    existing = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+
+    if SYNC_START in existing and SYNC_END in existing:
+        before, rest = existing.split(SYNC_START, 1)
+        _, after = rest.split(SYNC_END, 1)
+        updated = f"{before}{block}{after}"
+        action = "updated"
+    elif existing.strip():
+        updated = existing.rstrip() + "\n\n" + block + "\n"
+        action = "appended"
+    else:
+        updated = "# Agent Instructions\n\n" + block + "\n"
+        action = "created"
+
+    if not dry_run:
+        target.write_text(updated, encoding="utf-8")
+
+    return {
+        "file": str(target),
+        "action": action,
+        "dry_run": dry_run,
+        "block": block,
     }

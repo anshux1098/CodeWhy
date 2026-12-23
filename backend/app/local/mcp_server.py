@@ -35,8 +35,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "check_before_edit",
         "description": (
             "Zero-noise pre-edit guardrail check. Checks .codewhy.yaml pins, past git reverts, "
-            "defensive scar comments, and bug-fix churn hotspots for the target files or diff. "
-            "Returns CLEAR silently when no scar tissue applies, or WARN/STOP with verbatim commit quotes."
+            "Ghost Diff revert signature matches (when `diff` is passed), closed/rejected PRs, "
+            "defensive scar comments, and bug-fix churn hotspots. Returns CLEAR silently when clean, "
+            "or WARN/STOP with verbatim evidence."
         ),
         "inputSchema": {
             "type": "object",
@@ -58,7 +59,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "check_if_tried",
         "description": (
             "Check whether an idea, feature, flag, or refactor was already attempted, reverted, "
-            "or pinned in this repository's local git history."
+            "rejected in a closed unmerged PR, or pinned in this repository."
         ),
         "inputSchema": {
             "type": "object",

@@ -14,6 +14,7 @@ from app.local.engine import (
     check_if_tried,
     get_staged_diff_and_files,
     line_why,
+    sync_rules_file,
 )
 from app.local.mcp_server import serve_stdio
 from app.local.scanner import DEFAULT_MAX_COMMITS, find_repo_root, scan_repository
@@ -25,26 +26,30 @@ def _print_json(data: Any) -> None:
 
 def _cmd_init(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo))
-    index = scan_repository(root, max_commits=args.max_commits, save=True)
+    index = scan_repository(root, max_commits=args.max_commits, save=True, with_prs=bool(args.with_prs))
     if args.json:
         _print_json({
             "repo": index["repo_name"],
             "index_path": str(root / ".codewhy" / "index.json"),
             "commits_scanned": index["commits_scanned"],
             "reverts": len(index["reverts"]),
+            "closed_prs": len(index.get("closed_prs") or []),
             "defensive_comments": len(index["defensive_comments"]),
         })
         return 0
 
     print(f"CodeWhy initialized for {index['repo_name']} ({index['branch']} @ {index['head_sha'][:10]})")
-    print(f"  Scanned:   {index['commits_scanned']} commits | {index['tracked_files_count']} tracked files")
-    print(f"  Reverts:   {len(index['reverts'])} revert commit(s) indexed")
-    print(f"  Scars:     {len(index['defensive_comments'])} defensive comment anchor(s) found")
-    print(f"  Index:     {root / '.codewhy' / 'index.json'}")
+    print(f"  Scanned:    {index['commits_scanned']} commits | {index['tracked_files_count']} tracked files")
+    print(f"  Reverts:    {len(index['reverts'])} revert commit(s) indexed (with Ghost Diff signatures)")
+    if args.with_prs:
+        print(f"  Closed PRs: {len(index.get('closed_prs') or [])} rejected/unmerged PR(s) via `gh`")
+    print(f"  Scars:      {len(index['defensive_comments'])} defensive comment anchor(s) found")
+    print(f"  Index:      {root / '.codewhy' / 'index.json'}")
     print("\nNext steps:")
     print("  codewhy onboard                 # 30-second repo briefing")
-    print("  codewhy check --staged          # check staged git diff before committing")
-    print('  codewhy tried "retry backoff"   # check if an idea was already tried/reverted')
+    print("  codewhy check --staged          # check staged git diff + Ghost Diff revert match")
+    print('  codewhy tried "retry backoff"   # check reverts, closed PRs, pins & history')
+    print("  codewhy sync-rules              # sync top guardrails into AGENTS.md / CLAUDE.md")
     print("  codewhy mcp                     # start slim local MCP server (stdio)")
     return 0
 
@@ -132,6 +137,10 @@ def _cmd_tried(args: argparse.Namespace) -> int:
         print("\nReverted matches (STOP & read before re-trying):")
         for rev in result["reverted_matches"]:
             print(f"  - {rev['sha']} ({rev['date'][:10]} by {rev['author']}): {rev['quote']}")
+    if result.get("closed_pr_matches"):
+        print("\nClosed / rejected PR matches (already tried & not merged):")
+        for pr in result["closed_pr_matches"]:
+            print(f"  - PR #{pr['number']} ({pr['closed_at'][:10]} by {pr['author']}): {pr['title']} — {pr['quote']}")
     if result["pinned_matches"]:
         print("\nPinned rules (.codewhy.yaml):")
         for p in result["pinned_matches"]:
@@ -224,6 +233,24 @@ def _cmd_hook_pre_edit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sync_rules(args: argparse.Namespace) -> int:
+    root = find_repo_root(Path(args.repo))
+    res = sync_rules_file(
+        root,
+        target_filename=args.file,
+        max_commits=args.max_commits,
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        _print_json(res)
+        return 0
+    if args.dry_run:
+        print(res["block"])
+        return 0
+    print(f"CodeWhy {res['action']} managed guardrail block in {res['file']}")
+    return 0
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo))
     return serve_stdio(root)
@@ -245,6 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", help="Scan local git scar tissue and build .codewhy/index.json")
     _add_common(p_init)
+    p_init.add_argument("--with-prs", action="store_true", help="Also mine closed/rejected PRs via local `gh` CLI")
     p_init.set_defaults(func=_cmd_init)
 
     p_onboard = sub.add_parser("onboard", help="30-second grounded onboarding brief for a repository")
@@ -277,6 +305,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("--max-commits", type=int, default=DEFAULT_MAX_COMMITS)
     p_hook.add_argument("--block", action="store_true", help="Exit 2 on STOP to block the tool call")
     p_hook.set_defaults(func=_cmd_hook_pre_edit)
+
+    p_sync = sub.add_parser("sync-rules", help="Idempotently sync top repo guardrails into AGENTS.md or CLAUDE.md")
+    _add_common(p_sync)
+    p_sync.add_argument("--file", default="AGENTS.md", help="Target markdown file (default: AGENTS.md)")
+    p_sync.add_argument("--dry-run", action="store_true", help="Print the managed block without writing")
+    p_sync.set_defaults(func=_cmd_sync_rules)
 
     p_mcp = sub.add_parser("mcp", help="Start the slim zero-dependency local MCP server over stdio")
     p_mcp.add_argument("--repo", default=".", help="Path inside target git repository (default: .)")

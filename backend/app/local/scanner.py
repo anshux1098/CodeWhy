@@ -18,9 +18,11 @@ import re
 import subprocess
 from typing import Any
 
+from app.local.ghost_diff import extract_reverted_commit_signatures
+from app.local.github_prs import fetch_closed_unmerged_prs
 from app.local.pins import normalize_rel_path
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 DEFAULT_MAX_COMMITS = 500
 INDEX_REL_PATH = Path(".codewhy") / "index.json"
 
@@ -166,6 +168,7 @@ def scan_repository(
     repo_root: Path,
     max_commits: int = DEFAULT_MAX_COMMITS,
     save: bool = True,
+    with_prs: bool = False,
 ) -> dict[str, Any]:
     """Scan local git history for reverts, fix hotspots, owners, and defensive comments."""
     root = find_repo_root(repo_root)
@@ -234,21 +237,28 @@ def scan_repository(
 
         if is_revert:
             orig_sha_m = _REVERT_SHA_RE.search(body)
+            orig_full = orig_sha_m.group(1) if orig_sha_m else None
             quote_text = subject
             if body:
                 first_body_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
                 if first_body_line and first_body_line != subject:
                     quote_text = f"{subject} — {first_body_line}"
+            reverted_sigs = (
+                extract_reverted_commit_signatures(root, orig_full)
+                if orig_full and len(reverts) < 25
+                else {}
+            )
             reverts.append({
                 "sha": sha[:10],
                 "full_sha": sha,
-                "reverted_sha": orig_sha_m.group(1)[:10] if orig_sha_m else None,
+                "reverted_sha": orig_full[:10] if orig_full else None,
                 "date": date_iso,
                 "author": author,
                 "subject": subject,
                 "quote": quote_text[:280],
                 "pr_number": pr_number,
                 "files": touched[:25],
+                "reverted_signatures": reverted_sigs,
             })
 
         commits_compact.append({
@@ -295,6 +305,7 @@ def scan_repository(
         }
 
     defensive_comments = _scan_defensive_comments(root)
+    closed_prs = fetch_closed_unmerged_prs(root) if with_prs else []
 
     index: dict[str, Any] = {
         "version": INDEX_VERSION,
@@ -309,6 +320,7 @@ def scan_repository(
         "top_extensions": [{"ext": e, "files": c} for e, c in ext_counts.most_common(8)],
         "top_maintainers": [{"author": a, "commits": c} for a, c in repo_authors.most_common(6)],
         "reverts": reverts,
+        "closed_prs": closed_prs,
         "defensive_comments": defensive_comments,
         "files": files_meta,
         "commits": commits_compact,

@@ -9,7 +9,7 @@
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%26%20HTTP-3AD1C5?style=flat-square)](MCP_SETUP.md)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-1A6E69?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React 19](https://img.shields.io/badge/React-19-151619?style=flat-square&logo=react&logoColor=3AD1C5)](https://react.dev/)
-[![Tests](https://img.shields.io/badge/Tests-1159%20Backend%20%7C%2052%20Frontend-2ea043?style=flat-square)](#verification)
+[![Tests](https://img.shields.io/badge/Tests-1162%20Backend%20%7C%2052%20Frontend-2ea043?style=flat-square)](#verification)
 [![License: MIT](https://img.shields.io/badge/License-MIT-C84630?style=flat-square)](LICENSE)
 
 [Quick Start](#-30-second-quick-start-zero-infra) • [MCP & Hooks](#-mcp-server--pre-edit-hooks) • [Pin Rules](#-permanent-team-rules-codewhyyaml) • [Web Workbench](#-web-workbench--graph-engine) • [Architecture](#-architecture) • [Docs](docs/)
@@ -155,7 +155,7 @@ flowchart LR
 ## ✅ Verification
 
 ```bash
-# Backend (1159 collected tests)
+# Backend (1162 collected tests)
 pytest backend/tests/unit
 
 # Frontend (52 tests + typecheck + OpenAPI contract drift + build)
