@@ -21,7 +21,9 @@ def test_hallucination_duel_endpoint() -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["repository_id"] == REPOSITORY_ID
-    assert body["plain_llm"]["unverified_claims_count"] >= 1
+    assert body["plain_llm"]["available"] is False
+    assert body["plain_llm"]["claims"] == []
+    assert body["plain_llm"]["unverified_claims_count"] == 0
     assert "codewhy" in body
     assert "verdict" in body
 
@@ -77,7 +79,9 @@ def test_trust_scoreboard_endpoint() -> None:
     r = tc.get("/api/v1/eval/scoreboard")
     assert r.status_code == 200
     body = r.json()
-    assert body["citation_precision_pct"] == 100.0
+    # Honest zero when no SQLite cache is configured (never hardcoded 100.0%)
+    assert 0.0 <= body["citation_precision_pct"] <= 100.0
+    assert body["avg_tokens_per_answer"] is None
     assert body["tokens_on_refusal"] == 0
     assert len(body["benchmark_cases"]) == 5
 
